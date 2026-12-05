@@ -6,6 +6,9 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
 
 ## Funktionen
 
+- **Alles-Taste:** jeder Druck erledigt das Nächste, was fehlt: Zorn → Aura → Segen
+  (du zuerst, dann die Gruppe) → Siegel. Vor dem Pull einfach mehrmals drücken.
+  Im Kampf wirkt sie nur noch das Siegel.
 - **Segen-Taste:** segnet bei jedem Druck das nächste Gruppenmitglied, dem dein Segen fehlt
   oder bald ausläuft. Kein Anvisieren nötig. Nur außerhalb des Kampfes.
 - **Zorn / Aura / Siegel:** je eine Taste; fehlender Zorn bzw. fehlende Aura leuchtet rot.
@@ -27,7 +30,7 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 
 - Spielmenü → Tastenbelegung → AddOns → PadPower, oder
 - per Chat: `/padp bind segen SHIFT-PADDUP`
-  (Aktionen: `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
+  (Aktionen: `alles`, `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
 
 ## Befehle
 

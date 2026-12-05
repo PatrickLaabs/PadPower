@@ -43,6 +43,7 @@ local ACTIONS = {
 	aura     = "PadPowerAuraButton",
 	siegel   = "PadPowerSealButton",
 	zuweisen = "PadPowerAssignButton",
+	alles    = "PadPowerAllButton",
 }
 
 _G.BINDING_HEADER_PADPOWER = "PadPower"
@@ -51,6 +52,7 @@ _G["BINDING_NAME_CLICK PadPowerFuryButton:LeftButton"]   = "Zorn der Gerechtigke
 _G["BINDING_NAME_CLICK PadPowerAuraButton:LeftButton"]   = "Aura wirken"
 _G["BINDING_NAME_CLICK PadPowerSealButton:LeftButton"]   = "Siegel wirken"
 _G["BINDING_NAME_CLICK PadPowerAssignButton:LeftButton"] = "Segen für Klasse des Ziels wechseln"
+_G["BINDING_NAME_CLICK PadPowerAllButton:LeftButton"]    = "Alles durchgehen (Zorn, Aura, Segen, Siegel)"
 
 local db
 local DEFAULTS = {
@@ -59,6 +61,7 @@ local DEFAULTS = {
 	aura = nil,        -- Zaubername (nil = Andachtsaura)
 	seal = nil,        -- Zaubername (nil = Siegel der Rechtschaffenheit)
 	tank = true,       -- Zorn-Warnung an
+	allSeal = true,    -- Alles-Taste wirkt am Ende auch das Siegel
 	refresh = 60,      -- Sekunden Restlaufzeit, ab der neu gesegnet wird
 	binds = {},        -- [aktion] = Tastenname (Override-Bindings)
 	locked = false,
@@ -226,7 +229,7 @@ end
 ------------------------------------------------------------------------
 
 local hud = CreateFrame("Frame", "PadPowerHUD", UIParent)
-hud:SetSize(4 * 48 + 8, 64)
+hud:SetSize(5 * 48 + 8, 64)
 hud:SetPoint("CENTER", UIParent, "CENTER", 0, -220)
 hud:SetMovable(true)
 hud:SetClampedToScreen(true)
@@ -285,6 +288,7 @@ local blessBtn = MakeButton("PadPowerBlessButton", 1, "Segen")
 local furyBtn  = MakeButton("PadPowerFuryButton", 2, "Zorn")
 local auraBtn  = MakeButton("PadPowerAuraButton", 3, "Aura")
 local sealBtn  = MakeButton("PadPowerSealButton", 4, "Siegel")
+local allBtn   = MakeButton("PadPowerAllButton", 5, "Alles")
 
 -- Unsichtbarer, normaler Button für das Wechseln der Zuweisung
 local assignBtn = CreateFrame("Button", "PadPowerAssignButton", UIParent)
@@ -301,6 +305,55 @@ blessBtn:SetScript("PreClick", function(self)
 	else
 		self:SetAttribute("type", nil)
 		UIErrorsFrame:AddMessage("PadPower: Alle gesegnet (oder außer Reichweite)", 0.96, 0.55, 0.73)
+	end
+end)
+
+-- Alles-Taste: Was ist als Nächstes dran? Liefert spell, unit, Beschriftung.
+-- Reihenfolge: Zorn → Aura → Segen (du zuerst, dann Gruppe) → Siegel.
+-- Unbekannte Buff-Daten (nil) zählen als "vorhanden", damit nichts doppelt gewirkt wird.
+local function PlayerHasSafe(spellName)
+	local ok, rem = pcall(BuffRemaining, "player", spellName)
+	if not ok then return true end
+	return rem ~= nil
+end
+
+local function NextAction()
+	local fury = FuryName()
+	if db.tank and IsKnown(FURY_ID, fury) and not PlayerHasSafe(fury) then
+		return fury, "player", "Zorn"
+	end
+	local aura = AuraName()
+	if IsKnown(nil, aura) and not PlayerHasSafe(aura) then
+		return aura, nil, "Aura"
+	end
+	local unit, spell = FindNext()
+	if unit then
+		return spell, unit, UnitName(unit) or "Segen"
+	end
+	local seal = SealName()
+	if db.allSeal and IsKnown(nil, seal) and not PlayerHasSafe(seal) then
+		return seal, nil, "Siegel"
+	end
+end
+
+local function SetSpell(btn, spell, unit)
+	if spell then
+		btn:SetAttribute("type", "spell")
+		btn:SetAttribute("spell", spell)
+		btn:SetAttribute("unit", unit)
+	else
+		btn:SetAttribute("type", nil)
+		btn:SetAttribute("spell", nil)
+		btn:SetAttribute("unit", nil)
+	end
+end
+
+allBtn:SetScript("PreClick", function(self)
+	if InCombatLockdown() then return end -- im Kampf gilt die Belegung vom Kampfbeginn
+	local spell, unit = NextAction()
+	SetSpell(self, spell, unit)
+	if not spell then
+		UIErrorsFrame:AddMessage("PadPower: Alles erledigt", 0.96, 0.55, 0.73)
 	end
 end)
 
@@ -358,6 +411,12 @@ end)
 AddTooltip(furyBtn, "Zorn der Gerechtigkeit", function() return FuryName() end)
 AddTooltip(auraBtn, "Aura", function() return AuraName() end)
 AddTooltip(sealBtn, "Siegel", function() return SealName() end)
+AddTooltip(allBtn, "Alles durchgehen", function()
+	if InCombatLockdown() then return "Im Kampf: " .. (db.allSeal and SealName() or "nichts") end
+	local spell, unit, label = NextAction()
+	if not spell then return "Alles erledigt" end
+	return "Als Nächstes: " .. spell .. (unit and unit ~= "player" and (" → " .. label) or "")
+end)
 
 -- Prüft, ob du selbst einen Buff hast. true/false, oder nil wenn der Client
 -- die Daten gerade verbirgt (dann bleibt die Anzeige, wie sie war).
@@ -401,9 +460,17 @@ local function UpdateHUDInner()
 		blessBtn.label:SetText("Kampf")
 		local sealOn = PlayerHas(seal)
 		if sealOn ~= nil then SetGlow(sealBtn, not sealOn) end
+		allBtn.icon:SetTexture(SpellIcon(seal) or 134400)
+		allBtn.icon:SetDesaturated(not db.allSeal)
+		allBtn.label:SetText("Kampf")
 		return
 	end
 	sealBtn.glow:Hide()
+
+	local nextSpell, _, nextLabel = NextAction()
+	allBtn.icon:SetTexture((nextSpell and SpellIcon(nextSpell)) or SpellIcon(fury) or 134400)
+	allBtn.icon:SetDesaturated(not nextSpell)
+	allBtn.label:SetText(nextLabel or "fertig")
 
 	local unit, spell, missing = FindNext()
 	if unit then
@@ -509,10 +576,11 @@ local HELP = [[
 /padp set KLASSE SEGEN – z. B. /padp set WARRIOR MIGHT (Segen: KINGS MIGHT WISDOM SANC LIGHT SALV)
 /padp self SEGEN – deinen eigenen Segen festlegen
 /padp aura NAME | /padp seal NAME – Zauber für Aura/Siegel (Name wie im Zauberbuch)
-/padp tank on|off – Warnung bei fehlendem Zorn
+/padp tank on|off – Warnung bei fehlendem Zorn (und Zorn in der Alles-Taste)
+/padp allseal on|off – Siegel am Ende der Alles-Taste
 /padp refresh SEK – ab welcher Restzeit neu gesegnet wird
 /padp bind AKTION TASTE – z. B. /padp bind segen SHIFT-PADDUP
-   Aktionen: segen, zorn, aura, siegel, zuweisen
+   Aktionen: alles, segen, zorn, aura, siegel, zuweisen
 /padp unbind AKTION | /padp binds
 /padp lock | unlock | scale ZAHL | reset
 /padp debug – letzten abgefangenen Fehler anzeigen]]
@@ -544,6 +612,9 @@ SlashCmdList.PADPOWER = function(msg)
 		db.seal = rest ~= "" and rest or nil
 		ApplyStaticAttributes()
 		Print("Siegel: " .. SealName())
+	elseif cmd == "allseal" then
+		db.allSeal = rest:lower() ~= "off"
+		Print("Siegel in der Alles-Taste " .. (db.allSeal and "an" or "aus"))
 	elseif cmd == "tank" then
 		db.tank = rest:lower() ~= "off"
 		Print("Tank-Warnung " .. (db.tank and "an" or "aus"))
@@ -636,6 +707,8 @@ ev:SetScript("OnEvent", function(_, event, unit)
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		-- Im Kampf keine veralteten Ziele segnen
 		blessBtn:SetAttribute("type", nil)
+		-- Im Kampf kann sich die Taste nicht mehr umentscheiden: sie wirkt das Siegel
+		SetSpell(allBtn, db.allSeal and SealName() or nil, nil)
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if pendingStatic then ApplyStaticAttributes() end
 		if pendingBinds then ApplyBindings() end

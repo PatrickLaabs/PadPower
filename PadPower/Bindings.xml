@@ -1,5 +1,6 @@
 <Bindings>
-	<Binding name="CLICK PadPowerBlessButton:LeftButton" header="PADPOWER" category="ADDONS"></Binding>
+	<Binding name="CLICK PadPowerAllButton:LeftButton" header="PADPOWER" category="ADDONS"></Binding>
+	<Binding name="CLICK PadPowerBlessButton:LeftButton" category="ADDONS"></Binding>
 	<Binding name="CLICK PadPowerFuryButton:LeftButton" category="ADDONS"></Binding>
 	<Binding name="CLICK PadPowerAuraButton:LeftButton" category="ADDONS"></Binding>
 	<Binding name="CLICK PadPowerSealButton:LeftButton" category="ADDONS"></Binding>
