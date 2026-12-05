@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: PadPower
+## Notes: Gamepad-taugliche Segen-, Aura-, Siegel- und Zorn-der-Gerechtigkeit-Steuerung für Paladin-Tanks (WoW Forever)
+## Author: Patrick Laabs
+## Version: @project-version@
+## SavedVariables: PadPowerDB
+
+Core.lua

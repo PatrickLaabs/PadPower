@@ -1,0 +1,574 @@
+-- PadPower: Segen, Aura, Siegel und Zorn der Gerechtigkeit per Gamepad (WoW Forever)
+-- Prinzip: Jede Aktion ist ein Button, der sich per CLICK-Binding auf eine
+-- Gamepad-Taste legen lässt. Der Segen-Button sucht vor jedem Druck (außerhalb
+-- des Kampfes) das nächste Gruppenmitglied, dem dein Segen fehlt.
+
+local ADDON = ...
+
+if select(2, UnitClass("player")) ~= "PALADIN" then return end
+
+------------------------------------------------------------------------
+-- Daten
+------------------------------------------------------------------------
+
+-- id = normaler Segen, gid = Großer Segen (zählt beim Prüfen ebenfalls)
+local BLESSINGS = {
+	{ key = "KINGS",  id = 20217, gid = 25898, en = "Blessing of Kings",     gen = "Greater Blessing of Kings" },
+	{ key = "MIGHT",  id = 19740, gid = 25782, en = "Blessing of Might",     gen = "Greater Blessing of Might" },
+	{ key = "WISDOM", id = 19742, gid = 25894, en = "Blessing of Wisdom",    gen = "Greater Blessing of Wisdom" },
+	{ key = "SANC",   id = 20911, gid = 25899, en = "Blessing of Sanctuary", gen = "Greater Blessing of Sanctuary" },
+	{ key = "LIGHT",  id = 19977, gid = 25890, en = "Blessing of Light",     gen = "Greater Blessing of Light" },
+	{ key = "SALV",   id = 1038,  gid = 25895, en = "Blessing of Salvation", gen = "Greater Blessing of Salvation" },
+}
+local BY_KEY = {}
+for _, b in ipairs(BLESSINGS) do BY_KEY[b.key] = b end
+
+local FURY_ID, FURY_EN = 25780, "Righteous Fury"
+local AURA_ID, AURA_EN = 465, "Devotion Aura"
+local SEAL_ID, SEAL_EN = 21084, "Seal of Righteousness"
+
+-- Bevorzugte Reihenfolge je Klasse, falls nichts zugewiesen ist (erster bekannter Segen gewinnt)
+local PHYS = { "KINGS", "MIGHT" }
+local CASTER = { "KINGS", "WISDOM" }
+local CLASS_DEFAULT = {
+	WARRIOR = PHYS, ROGUE = PHYS, HUNTER = { "KINGS", "MIGHT", "WISDOM" },
+	MAGE = CASTER, WARLOCK = CASTER, PRIEST = CASTER,
+	DRUID = CASTER, SHAMAN = CASTER, PALADIN = CASTER,
+}
+local SELF_DEFAULT = { "SANC", "KINGS", "MIGHT" }
+
+local ACTIONS = {
+	segen    = "PadPowerBlessButton",
+	zorn     = "PadPowerFuryButton",
+	aura     = "PadPowerAuraButton",
+	siegel   = "PadPowerSealButton",
+	zuweisen = "PadPowerAssignButton",
+}
+
+_G.BINDING_HEADER_PADPOWER = "PadPower"
+_G["BINDING_NAME_CLICK PadPowerBlessButton:LeftButton"]  = "Nächsten fehlenden Segen verteilen"
+_G["BINDING_NAME_CLICK PadPowerFuryButton:LeftButton"]   = "Zorn der Gerechtigkeit"
+_G["BINDING_NAME_CLICK PadPowerAuraButton:LeftButton"]   = "Aura wirken"
+_G["BINDING_NAME_CLICK PadPowerSealButton:LeftButton"]   = "Siegel wirken"
+_G["BINDING_NAME_CLICK PadPowerAssignButton:LeftButton"] = "Segen für Klasse des Ziels wechseln"
+
+local db
+local DEFAULTS = {
+	assign = {},       -- [CLASS] = BLESSING_KEY
+	self = nil,        -- BLESSING_KEY für dich selbst
+	aura = nil,        -- Zaubername (nil = Andachtsaura)
+	seal = nil,        -- Zaubername (nil = Siegel der Rechtschaffenheit)
+	tank = true,       -- Zorn-Warnung an
+	refresh = 60,      -- Sekunden Restlaufzeit, ab der neu gesegnet wird
+	binds = {},        -- [aktion] = Tastenname (Override-Bindings)
+	locked = false,
+	scale = 1,
+}
+
+------------------------------------------------------------------------
+-- Hilfsfunktionen
+------------------------------------------------------------------------
+
+local function Print(msg)
+	print("|cfff58cbaPadPower|r: " .. tostring(msg))
+end
+
+local function SpellName(id, fallback)
+	local n
+	if C_Spell and C_Spell.GetSpellName then
+		n = C_Spell.GetSpellName(id)
+	elseif GetSpellInfo then
+		n = GetSpellInfo(id)
+	end
+	return n or fallback
+end
+
+local function SpellIcon(name)
+	if not name then return nil end
+	if C_Spell and C_Spell.GetSpellTexture then return C_Spell.GetSpellTexture(name) end
+	if GetSpellTexture then return GetSpellTexture(name) end
+end
+
+local function IsKnown(id, name)
+	if IsPlayerSpell and id and IsPlayerSpell(id) then return true end
+	if not name then return false end
+	if C_Spell and C_Spell.GetSpellInfo then return C_Spell.GetSpellInfo(name) ~= nil end
+	if GetSpellInfo then return GetSpellInfo(name) ~= nil end
+	return false
+end
+
+local function BlessName(b) return SpellName(b.id, b.en) end
+local function GreaterName(b) return SpellName(b.gid, b.gen) end
+local function BlessKnown(b) return IsKnown(b.id, BlessName(b)) end
+
+local function FuryName() return SpellName(FURY_ID, FURY_EN) end
+local function AuraName() return db.aura or SpellName(AURA_ID, AURA_EN) end
+local function SealName() return db.seal or SpellName(SEAL_ID, SEAL_EN) end
+
+-- Restlaufzeit eines Buffs (nach Name) oder nil, wenn nicht vorhanden.
+-- pcall, weil der moderne Client Aura-Daten im Kampf teils verbirgt.
+local function BuffRemaining(unit, spellName)
+	if not spellName then return nil end
+	local now = GetTime()
+	if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+		for i = 1, 40 do
+			local aura = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
+			if not aura then break end
+			local ok, hit = pcall(function() return aura.name == spellName end)
+			if ok and hit then
+				local ok2, exp = pcall(function()
+					local e = aura.expirationTime
+					if not e or e == 0 then return math.huge end
+					return e - now
+				end)
+				return ok2 and exp or math.huge
+			end
+		end
+	elseif UnitBuff then
+		for i = 1, 40 do
+			local name, _, _, _, _, exp = UnitBuff(unit, i)
+			if not name then break end
+			if name == spellName then
+				if not exp or exp == 0 then return math.huge end
+				return exp - now
+			end
+		end
+	end
+	return nil
+end
+
+local function BlessingRemaining(unit, b)
+	local a = BuffRemaining(unit, BlessName(b))
+	local g = BuffRemaining(unit, GreaterName(b))
+	if a and g then return math.max(a, g) end
+	return a or g
+end
+
+local function FirstKnown(list)
+	for _, key in ipairs(list) do
+		local b = BY_KEY[key]
+		if b and BlessKnown(b) then return b end
+	end
+end
+
+-- Welcher Segen gehört auf diese Einheit?
+local function BlessingFor(unit)
+	if UnitIsUnit(unit, "player") then
+		local b = db.self and BY_KEY[db.self]
+		if b and BlessKnown(b) then return b end
+		return FirstKnown(SELF_DEFAULT)
+	end
+	local _, class = UnitClass(unit)
+	if not class then return nil end
+	local b = db.assign[class] and BY_KEY[db.assign[class]]
+	if b and BlessKnown(b) then return b end
+	return FirstKnown(CLASS_DEFAULT[class] or CASTER)
+end
+
+local function GroupUnits()
+	local units = { "player" }
+	if IsInRaid() then
+		for i = 1, GetNumGroupMembers() do
+			local u = "raid" .. i
+			if UnitExists(u) and not UnitIsUnit(u, "player") then units[#units + 1] = u end
+		end
+	elseif IsInGroup() then
+		for i = 1, GetNumSubgroupMembers() do units[#units + 1] = "party" .. i end
+	end
+	return units
+end
+
+local function Buffable(unit)
+	return UnitExists(unit) and UnitIsConnected(unit) and not UnitIsDeadOrGhost(unit)
+		and UnitIsVisible(unit) and UnitCanAssist("player", unit)
+end
+
+local function InRange(spell, unit)
+	if UnitIsUnit(unit, "player") then return true end
+	if C_Spell and C_Spell.IsSpellInRange then
+		return C_Spell.IsSpellInRange(spell, unit) ~= false
+	elseif IsSpellInRange then
+		return IsSpellInRange(spell, unit) ~= 0
+	end
+	return true
+end
+
+-- Liefert: unit, spellName, Anzahl fehlender Segen (ganze Gruppe)
+local function FindNext()
+	local bestUnit, bestSpell, bestRem
+	local missing = 0
+	for _, unit in ipairs(GroupUnits()) do
+		if Buffable(unit) then
+			local b = BlessingFor(unit)
+			if b then
+				local rem = BlessingRemaining(unit, b) or 0
+				if rem < db.refresh then
+					missing = missing + 1
+					local spell = BlessName(b)
+					if InRange(spell, unit) and (not bestRem or rem < bestRem) then
+						bestUnit, bestSpell, bestRem = unit, spell, rem
+					end
+				end
+			end
+		end
+	end
+	return bestUnit, bestSpell, missing
+end
+
+------------------------------------------------------------------------
+-- Oberfläche (HUD) mit den sicheren Buttons
+------------------------------------------------------------------------
+
+local hud = CreateFrame("Frame", "PadPowerHUD", UIParent)
+hud:SetSize(4 * 48 + 8, 64)
+hud:SetPoint("CENTER", UIParent, "CENTER", 0, -220)
+hud:SetMovable(true)
+hud:SetClampedToScreen(true)
+
+local handle = CreateFrame("Frame", nil, hud)
+handle:SetPoint("BOTTOMLEFT", hud, "TOPLEFT", 0, 0)
+handle:SetPoint("BOTTOMRIGHT", hud, "TOPRIGHT", 0, 0)
+handle:SetHeight(12)
+handle.tex = handle:CreateTexture(nil, "BACKGROUND")
+handle.tex:SetAllPoints()
+handle.tex:SetColorTexture(0.96, 0.55, 0.73, 0.4)
+handle:EnableMouse(true)
+handle:RegisterForDrag("LeftButton")
+handle:SetScript("OnDragStart", function()
+	if not db.locked and not InCombatLockdown() then hud:StartMoving() end
+end)
+handle:SetScript("OnDragStop", function()
+	hud:StopMovingOrSizing()
+	local p, _, rp, x, y = hud:GetPoint()
+	db.pos = { p, rp, x, y }
+end)
+
+local function ClickMode()
+	if GetCVarBool and GetCVarBool("ActionButtonUseKeyDown") then return "AnyDown" end
+	return "AnyUp"
+end
+
+local function MakeButton(name, index, label)
+	local btn = CreateFrame("Button", name, hud, "SecureActionButtonTemplate")
+	btn:SetSize(44, 44)
+	btn:SetPoint("TOPLEFT", hud, "TOPLEFT", 4 + (index - 1) * 48, 0)
+	btn:RegisterForClicks(ClickMode())
+
+	btn.icon = btn:CreateTexture(nil, "ARTWORK")
+	btn.icon:SetAllPoints()
+	btn.icon:SetTexture(134400) -- Fragezeichen
+
+	btn.glow = btn:CreateTexture(nil, "OVERLAY")
+	btn.glow:SetAllPoints()
+	btn.glow:SetColorTexture(1, 0.1, 0.1, 0.45)
+	btn.glow:Hide()
+
+	btn.count = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
+	btn.count:SetPoint("BOTTOMRIGHT", -2, 2)
+
+	btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	btn.label:SetPoint("TOP", btn, "BOTTOM", 0, -2)
+	btn.label:SetWidth(60)
+	btn.label:SetText(label)
+
+	btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	return btn
+end
+
+local blessBtn = MakeButton("PadPowerBlessButton", 1, "Segen")
+local furyBtn  = MakeButton("PadPowerFuryButton", 2, "Zorn")
+local auraBtn  = MakeButton("PadPowerAuraButton", 3, "Aura")
+local sealBtn  = MakeButton("PadPowerSealButton", 4, "Siegel")
+
+-- Unsichtbarer, normaler Button für das Wechseln der Zuweisung
+local assignBtn = CreateFrame("Button", "PadPowerAssignButton", UIParent)
+assignBtn:RegisterForClicks(ClickMode())
+
+-- Vor jedem Druck: Ziel und Zauber neu berechnen (nur außerhalb des Kampfes erlaubt)
+blessBtn:SetScript("PreClick", function(self)
+	if InCombatLockdown() then return end
+	local unit, spell = FindNext()
+	if unit then
+		self:SetAttribute("type", "spell")
+		self:SetAttribute("spell", spell)
+		self:SetAttribute("unit", unit)
+	else
+		self:SetAttribute("type", nil)
+		UIErrorsFrame:AddMessage("PadPower: Alle gesegnet (oder außer Reichweite)", 0.96, 0.55, 0.73)
+	end
+end)
+
+local pendingStatic = false
+local function ApplyStaticAttributes()
+	if InCombatLockdown() then pendingStatic = true return end
+	pendingStatic = false
+	furyBtn:SetAttribute("type", "spell")
+	furyBtn:SetAttribute("spell", FuryName())
+	auraBtn:SetAttribute("type", "spell")
+	auraBtn:SetAttribute("spell", AuraName())
+	sealBtn:SetAttribute("type", "spell")
+	sealBtn:SetAttribute("spell", SealName())
+end
+
+local pendingBinds = false
+local function ApplyBindings()
+	if InCombatLockdown() then pendingBinds = true return end
+	pendingBinds = false
+	ClearOverrideBindings(hud)
+	for action, key in pairs(db.binds) do
+		local button = ACTIONS[action]
+		if button and key and key ~= "" then
+			SetOverrideBindingClick(hud, false, key, button, "LeftButton")
+		end
+	end
+end
+
+local function KeyText(buttonName)
+	for action, b in pairs(ACTIONS) do
+		if b == buttonName and db.binds[action] then return db.binds[action] end
+	end
+	local key = GetBindingKey("CLICK " .. buttonName .. ":LeftButton")
+	return key
+end
+
+local function AddTooltip(btn, title, extra)
+	btn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine(title)
+		if extra then GameTooltip:AddLine(extra(), 1, 1, 1, true) end
+		local key = KeyText(self:GetName())
+		GameTooltip:AddLine("Taste: " .. (key and GetBindingText(key) or "keine"), 0.7, 0.7, 0.7)
+		GameTooltip:Show()
+	end)
+	btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+AddTooltip(blessBtn, "Nächsten fehlenden Segen verteilen", function()
+	local unit, spell, missing = FindNext()
+	if unit then return string.format("%s → %s (%d fehlen)", spell, UnitName(unit) or unit, missing) end
+	return "Alle gesegnet"
+end)
+AddTooltip(furyBtn, "Zorn der Gerechtigkeit", function() return FuryName() end)
+AddTooltip(auraBtn, "Aura", function() return AuraName() end)
+AddTooltip(sealBtn, "Siegel", function() return SealName() end)
+
+-- Optik aktualisieren (nur Texturen/Text: auch im Kampf erlaubt)
+local function UpdateHUD()
+	if not db then return end
+	local unit, spell, missing = FindNext()
+	if unit then
+		blessBtn.icon:SetTexture(SpellIcon(spell) or 134400)
+		blessBtn.icon:SetDesaturated(false)
+		blessBtn.count:SetText(missing)
+		blessBtn.label:SetText(UnitName(unit) or "Segen")
+	else
+		local b = FirstKnown(SELF_DEFAULT)
+		blessBtn.icon:SetTexture((b and SpellIcon(BlessName(b))) or 134400)
+		blessBtn.icon:SetDesaturated(true)
+		blessBtn.count:SetText(missing > 0 and missing or "")
+		blessBtn.label:SetText(missing > 0 and "zu weit" or "Segen")
+	end
+
+	local fury = FuryName()
+	furyBtn.icon:SetTexture(SpellIcon(fury) or 134400)
+	local furyOn = BuffRemaining("player", fury) ~= nil
+	furyBtn.glow:SetShown(db.tank and not furyOn)
+	furyBtn.icon:SetDesaturated(not db.tank)
+
+	local aura = AuraName()
+	auraBtn.icon:SetTexture(SpellIcon(aura) or 134400)
+	auraBtn.glow:SetShown(BuffRemaining("player", aura) == nil)
+
+	local seal = SealName()
+	sealBtn.icon:SetTexture(SpellIcon(seal) or 134400)
+	sealBtn.glow:SetShown(UnitAffectingCombat("player") and BuffRemaining("player", seal) == nil)
+end
+
+------------------------------------------------------------------------
+-- Zuweisung per Gamepad wechseln: Ziel anvisieren, Taste drücken
+------------------------------------------------------------------------
+
+local CLASS_DE = {
+	WARRIOR = "Krieger", ROGUE = "Schurke", HUNTER = "Jäger", MAGE = "Magier",
+	WARLOCK = "Hexenmeister", PRIEST = "Priester", DRUID = "Druide",
+	SHAMAN = "Schamane", PALADIN = "Paladin",
+}
+
+local function CycleAssignment()
+	local unit = "target"
+	if not (UnitExists(unit) and UnitIsPlayer(unit) and UnitCanAssist("player", unit)) then unit = "player" end
+	local isSelf = UnitIsUnit(unit, "player")
+
+	local known = {}
+	for _, b in ipairs(BLESSINGS) do
+		if BlessKnown(b) and not (isSelf and b.key == "SALV") then known[#known + 1] = b.key end
+	end
+	if #known == 0 then Print("Du kennst noch keine Segen.") return end
+
+	local _, class = UnitClass(unit)
+	local current = isSelf and db.self or db.assign[class]
+	local idx = 0
+	for i, k in ipairs(known) do if k == current then idx = i end end
+	local nextKey = known[idx % #known + 1]
+
+	if isSelf then db.self = nextKey else db.assign[class] = nextKey end
+	local who = isSelf and "Du selbst" or (CLASS_DE[class] or class)
+	local text = who .. " → " .. BlessName(BY_KEY[nextKey])
+	UIErrorsFrame:AddMessage("PadPower: " .. text, 0.96, 0.55, 0.73)
+	Print(text)
+	UpdateHUD()
+end
+
+assignBtn:SetScript("OnClick", CycleAssignment)
+
+------------------------------------------------------------------------
+-- Slash-Befehle
+------------------------------------------------------------------------
+
+local function ShowStatus()
+	Print("Zuweisungen (sonst Standard):")
+	for class, de in pairs(CLASS_DE) do
+		local key = db.assign[class]
+		print(string.format("  %s: %s", de, key and BlessName(BY_KEY[key]) or "Standard"))
+	end
+	print("  Du selbst: " .. (db.self and BlessName(BY_KEY[db.self]) or "Standard"))
+	print("  Aura: " .. AuraName() .. ", Siegel: " .. SealName())
+	print("  Tank-Warnung: " .. (db.tank and "an" or "aus") .. ", Erneuern ab " .. db.refresh .. " s")
+end
+
+local function FindBlessingKey(text)
+	text = text and text:upper() or ""
+	if BY_KEY[text] then return text end
+	for _, b in ipairs(BLESSINGS) do
+		if BlessName(b):upper():find(text, 1, true) then return b.key end
+	end
+end
+
+local HELP = [[
+/padp status – Zuweisungen anzeigen
+/padp set KLASSE SEGEN – z. B. /padp set WARRIOR MIGHT (Segen: KINGS MIGHT WISDOM SANC LIGHT SALV)
+/padp self SEGEN – deinen eigenen Segen festlegen
+/padp aura NAME | /padp seal NAME – Zauber für Aura/Siegel (Name wie im Zauberbuch)
+/padp tank on|off – Warnung bei fehlendem Zorn
+/padp refresh SEK – ab welcher Restzeit neu gesegnet wird
+/padp bind AKTION TASTE – z. B. /padp bind segen SHIFT-PADDUP
+   Aktionen: segen, zorn, aura, siegel, zuweisen
+/padp unbind AKTION | /padp binds
+/padp lock | unlock | scale ZAHL | reset]]
+
+SLASH_PADPOWER1 = "/padp"
+SLASH_PADPOWER2 = "/padpower"
+SlashCmdList.PADPOWER = function(msg)
+	local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+	cmd = (cmd or ""):lower()
+	if cmd == "status" then
+		ShowStatus()
+	elseif cmd == "set" then
+		local class, bless = rest:match("^(%S+)%s+(%S+)")
+		local key = FindBlessingKey(bless)
+		if class and key and CLASS_DE[class:upper()] then
+			db.assign[class:upper()] = key
+			Print(CLASS_DE[class:upper()] .. " → " .. BlessName(BY_KEY[key]))
+		else
+			Print("Beispiel: /padp set WARRIOR MIGHT")
+		end
+	elseif cmd == "self" then
+		local key = FindBlessingKey(rest)
+		if key then db.self = key Print("Du selbst → " .. BlessName(BY_KEY[key])) else Print("Unbekannter Segen") end
+	elseif cmd == "aura" then
+		db.aura = rest ~= "" and rest or nil
+		ApplyStaticAttributes()
+		Print("Aura: " .. AuraName())
+	elseif cmd == "seal" then
+		db.seal = rest ~= "" and rest or nil
+		ApplyStaticAttributes()
+		Print("Siegel: " .. SealName())
+	elseif cmd == "tank" then
+		db.tank = rest:lower() ~= "off"
+		Print("Tank-Warnung " .. (db.tank and "an" or "aus"))
+	elseif cmd == "refresh" then
+		db.refresh = tonumber(rest) or db.refresh
+		Print("Erneuern ab " .. db.refresh .. " s Restzeit")
+	elseif cmd == "bind" then
+		local action, key = rest:match("^(%S+)%s+(%S+)")
+		action = action and action:lower()
+		if action and ACTIONS[action] and key then
+			db.binds[action] = key:upper()
+			ApplyBindings()
+			Print(action .. " → " .. key:upper() .. (InCombatLockdown() and " (nach dem Kampf aktiv)" or ""))
+		else
+			Print("Beispiel: /padp bind segen SHIFT-PADDUP")
+		end
+	elseif cmd == "unbind" then
+		db.binds[rest:lower()] = nil
+		ApplyBindings()
+		Print(rest .. " freigegeben")
+	elseif cmd == "binds" then
+		for action in pairs(ACTIONS) do
+			print("  " .. action .. ": " .. (db.binds[action] or KeyText(ACTIONS[action]) or "keine"))
+		end
+	elseif cmd == "lock" or cmd == "unlock" then
+		db.locked = cmd == "lock"
+		handle:SetShown(not db.locked)
+		Print(db.locked and "Fixiert" or "Verschiebbar (am rosa Balken ziehen)")
+	elseif cmd == "scale" then
+		local s = tonumber(rest)
+		if s and s >= 0.5 and s <= 3 and not InCombatLockdown() then
+			db.scale = s
+			hud:SetScale(s)
+		end
+	elseif cmd == "reset" then
+		if InCombatLockdown() then Print("Nicht im Kampf") return end
+		PadPowerDB = nil
+		ReloadUI()
+	else
+		Print("Befehle:")
+		print(HELP)
+	end
+	UpdateHUD()
+end
+
+------------------------------------------------------------------------
+-- Ereignisse
+------------------------------------------------------------------------
+
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("PLAYER_LOGIN")
+ev:RegisterEvent("PLAYER_REGEN_DISABLED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+ev:RegisterEvent("GROUP_ROSTER_UPDATE")
+ev:RegisterEvent("SPELLS_CHANGED")
+ev:RegisterEvent("UNIT_AURA")
+
+ev:SetScript("OnEvent", function(_, event, unit)
+	if event == "PLAYER_LOGIN" then
+		PadPowerDB = PadPowerDB or {}
+		db = PadPowerDB
+		for k, v in pairs(DEFAULTS) do
+			if db[k] == nil then db[k] = type(v) == "table" and {} or v end
+		end
+		if db.pos then
+			hud:ClearAllPoints()
+			hud:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
+		end
+		hud:SetScale(db.scale)
+		handle:SetShown(not db.locked)
+		ApplyStaticAttributes()
+		ApplyBindings()
+		C_Timer.NewTicker(1, UpdateHUD)
+		Print("geladen – /padp für Hilfe")
+	elseif not db then
+		return
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		-- Im Kampf keine veralteten Ziele segnen
+		blessBtn:SetAttribute("type", nil)
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		if pendingStatic then ApplyStaticAttributes() end
+		if pendingBinds then ApplyBindings() end
+	elseif event == "SPELLS_CHANGED" then
+		ApplyStaticAttributes()
+	elseif event == "UNIT_AURA" and unit ~= "player" and not (unit and (unit:find("^party") or unit:find("^raid"))) then
+		return
+	end
+	UpdateHUD()
+end)

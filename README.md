@@ -1,0 +1,56 @@
+# PadPower
+
+Gamepad-taugliches Paladin-Addon für **WoW Forever** (Interface 16001), gebaut für den Steam Deck.
+Segen, Aura, Siegel und Zorn der Gerechtigkeit liegen auf je einem Button, den man per
+Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
+
+## Funktionen
+
+- **Segen-Taste:** segnet bei jedem Druck das nächste Gruppenmitglied, dem dein Segen fehlt
+  oder bald ausläuft. Kein Anvisieren nötig. Nur außerhalb des Kampfes.
+- **Zorn / Aura / Siegel:** je eine Taste; fehlender Zorn bzw. fehlende Aura leuchtet rot.
+- **Zuweisen-Taste:** Spieler anvisieren, Taste drücken → Segen für dessen Klasse wechselt.
+  Ohne Ziel gilt es für dich selbst.
+- Buttons per Touchscreen bedienbar, Fenster am rosa Balken verschiebbar.
+
+## Installation
+
+Neueste ZIP herunterladen:
+https://github.com/PatrickLaabs/PadPower/releases/latest/download/PadPower.zip
+
+Im Desktop-Modus nach `Interface/AddOns` der WoW-Forever-Installation entpacken,
+sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
+
+## Tasten belegen
+
+- Spielmenü → Tastenbelegung → AddOns → PadPower, oder
+- per Chat: `/padp bind segen SHIFT-PADDUP`
+  (Aktionen: `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
+
+## Befehle
+
+| Befehl | Wirkung |
+| --- | --- |
+| `/padp status` | Zuweisungen anzeigen |
+| `/padp set KLASSE SEGEN` | z. B. `/padp set WARRIOR MIGHT` (KINGS, MIGHT, WISDOM, SANC, LIGHT, SALV) |
+| `/padp self SEGEN` | eigenen Segen festlegen |
+| `/padp aura NAME` / `/padp seal NAME` | Zauber wie im Zauberbuch |
+| `/padp tank on\|off` | Warnung bei fehlendem Zorn |
+| `/padp refresh SEK` | ab welcher Restzeit neu gesegnet wird |
+| `/padp bind AKTION TASTE` / `unbind` / `binds` | Gamepad-Tasten verwalten |
+| `/padp lock` / `unlock` / `scale ZAHL` / `reset` | Fenster |
+
+## Release erstellen
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Der Workflow `.github/workflows/release.yml` trägt die Version in die TOC ein,
+baut `PadPower.zip` und hängt sie an das GitHub-Release.
+
+## Bekannte Grenzen
+
+- Zauber-IDs stammen aus Classic; falls Forever andere nutzt, wird auf englische Namen zurückgegriffen.
+- Der moderne Client verbirgt Buff-Daten teils vor Addons – die Zorn-Warnung kann dann falsch anschlagen.
