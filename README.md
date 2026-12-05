@@ -15,7 +15,9 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
 
 ## Installation
 
-Neueste ZIP herunterladen:
+**WoWDeck (Steam Deck):** Decky → WoWDeck → „From a link“ → `https://github.com/PatrickLaabs/PadPower` eintragen.
+
+Oder neueste ZIP herunterladen:
 https://github.com/PatrickLaabs/PadPower/releases/latest/download/PadPower.zip
 
 Im Desktop-Modus nach `Interface/AddOns` der WoW-Forever-Installation entpacken,

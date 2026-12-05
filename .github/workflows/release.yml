@@ -19,20 +19,42 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           sed -i "s/@project-version@/${VERSION}/" PadPower/PadPower.toc
 
-      - name: ZIP bauen
-        run: zip -r "PadPower-${GITHUB_REF_NAME}.zip" PadPower
+      # Dateiname mit "-forever" + release.json: so erkennen WoWDeck, WowUp
+      # und andere Addon-Manager, dass die ZIP für WoW Forever ist.
+      - name: ZIP und release.json bauen
+        run: |
+          ZIP="PadPower-${GITHUB_REF_NAME}-forever.zip"
+          INTERFACE=$(sed -n 's/^## Interface: *//p' PadPower/PadPower.toc | tr -d '\r')
+          zip -r "$ZIP" PadPower
+          cp "$ZIP" PadPower.zip
+          cat > release.json <<EOF
+          {
+            "releases": [
+              {
+                "name": "PadPower",
+                "version": "${GITHUB_REF_NAME}",
+                "filename": "${ZIP}",
+                "nolib": false,
+                "metadata": [
+                  { "flavor": "forever", "interface": ${INTERFACE} }
+                ]
+              }
+            ]
+          }
+          EOF
+          cat release.json
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
 
       - name: GitHub-Release erstellen
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp "PadPower-${GITHUB_REF_NAME}.zip" PadPower.zip
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" \
-              "PadPower-${GITHUB_REF_NAME}.zip" PadPower.zip --clobber
+              "$ZIP" PadPower.zip release.json --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
-              "PadPower-${GITHUB_REF_NAME}.zip" PadPower.zip \
+              "$ZIP" PadPower.zip release.json \
               --title "PadPower ${GITHUB_REF_NAME}" \
               --generate-notes
           fi
