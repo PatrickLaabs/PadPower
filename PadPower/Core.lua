@@ -183,13 +183,19 @@ local function Buffable(unit)
 		and UnitIsVisible(unit) and UnitCanAssist("player", unit)
 end
 
+-- Reichweite: im modernen Client können die Rückgabewerte "geheim" sein,
+-- dann wirft schon ein Vergleich einen Fehler. Im Zweifel: in Reichweite.
 local function InRange(spell, unit)
 	if UnitIsUnit(unit, "player") then return true end
-	if C_Spell and C_Spell.IsSpellInRange then
-		return C_Spell.IsSpellInRange(spell, unit) ~= false
-	elseif IsSpellInRange then
-		return IsSpellInRange(spell, unit) ~= 0
-	end
+	local ok, res = pcall(function()
+		if C_Spell and C_Spell.IsSpellInRange then
+			return C_Spell.IsSpellInRange(spell, unit) ~= false
+		elseif IsSpellInRange then
+			return IsSpellInRange(spell, unit) ~= 0
+		end
+		return true
+	end)
+	if ok then return res end
 	return true
 end
 
@@ -344,6 +350,7 @@ local function AddTooltip(btn, title, extra)
 end
 
 AddTooltip(blessBtn, "Nächsten fehlenden Segen verteilen", function()
+	if InCombatLockdown() then return "Im Kampf nicht verfügbar" end
 	local unit, spell, missing = FindNext()
 	if unit then return string.format("%s → %s (%d fehlen)", spell, UnitName(unit) or unit, missing) end
 	return "Alle gesegnet"
@@ -352,9 +359,52 @@ AddTooltip(furyBtn, "Zorn der Gerechtigkeit", function() return FuryName() end)
 AddTooltip(auraBtn, "Aura", function() return AuraName() end)
 AddTooltip(sealBtn, "Siegel", function() return SealName() end)
 
+-- Prüft, ob du selbst einen Buff hast. true/false, oder nil wenn der Client
+-- die Daten gerade verbirgt (dann bleibt die Anzeige, wie sie war).
+local function PlayerHas(spellName)
+	local ok, rem = pcall(BuffRemaining, "player", spellName)
+	if not ok then return nil end
+	return rem ~= nil
+end
+
+local function SetGlow(btn, show)
+	if show == nil then return end
+	btn.glow:SetShown(show)
+end
+
 -- Optik aktualisieren (nur Texturen/Text: auch im Kampf erlaubt)
-local function UpdateHUD()
+local function UpdateHUDInner()
 	if not db then return end
+
+	local fury = FuryName()
+	local aura = AuraName()
+	local seal = SealName()
+	furyBtn.icon:SetTexture(SpellIcon(fury) or 134400)
+	furyBtn.icon:SetDesaturated(not db.tank)
+	auraBtn.icon:SetTexture(SpellIcon(aura) or 134400)
+	sealBtn.icon:SetTexture(SpellIcon(seal) or 134400)
+
+	local furyOn = PlayerHas(fury)
+	if not db.tank then
+		furyBtn.glow:Hide()
+	elseif furyOn ~= nil then
+		SetGlow(furyBtn, not furyOn)
+	end
+	local auraOn = PlayerHas(aura)
+	if auraOn ~= nil then SetGlow(auraBtn, not auraOn) end
+
+	-- Im Kampf keine Gruppenprüfung: Segnen geht dort ohnehin nicht, und der
+	-- Client verbirgt Aura-/Reichweitendaten anderer Spieler.
+	if InCombatLockdown() then
+		blessBtn.icon:SetDesaturated(true)
+		blessBtn.count:SetText("")
+		blessBtn.label:SetText("Kampf")
+		local sealOn = PlayerHas(seal)
+		if sealOn ~= nil then SetGlow(sealBtn, not sealOn) end
+		return
+	end
+	sealBtn.glow:Hide()
+
 	local unit, spell, missing = FindNext()
 	if unit then
 		blessBtn.icon:SetTexture(SpellIcon(spell) or 134400)
@@ -368,20 +418,30 @@ local function UpdateHUD()
 		blessBtn.count:SetText(missing > 0 and missing or "")
 		blessBtn.label:SetText(missing > 0 and "zu weit" or "Segen")
 	end
+end
 
-	local fury = FuryName()
-	furyBtn.icon:SetTexture(SpellIcon(fury) or 134400)
-	local furyOn = BuffRemaining("player", fury) ~= nil
-	furyBtn.glow:SetShown(db.tank and not furyOn)
-	furyBtn.icon:SetDesaturated(not db.tank)
+-- Fehler abfangen statt das ganze Addon lahmzulegen; /padp debug zeigt sie
+local errorCount, lastError = 0, nil
+local function UpdateHUD()
+	local ok, err = pcall(UpdateHUDInner)
+	if not ok then
+		errorCount = errorCount + 1
+		lastError = err
+		if db then db.lastError = { err = tostring(err), combat = InCombatLockdown() and true or false } end
+		if errorCount == 1 then
+			Print("Fehler abgefangen – Details mit /padp debug")
+		end
+	end
+end
 
-	local aura = AuraName()
-	auraBtn.icon:SetTexture(SpellIcon(aura) or 134400)
-	auraBtn.glow:SetShown(BuffRemaining("player", aura) == nil)
-
-	local seal = SealName()
-	sealBtn.icon:SetTexture(SpellIcon(seal) or 134400)
-	sealBtn.glow:SetShown(UnitAffectingCombat("player") and BuffRemaining("player", seal) == nil)
+-- Viele Ereignisse (UNIT_AURA im Kampf!) nur sammeln, max. 2x pro Sekunde zeichnen
+local dirty = true
+local function MarkDirty() dirty = true end
+local function Tick()
+	if dirty then
+		dirty = false
+		UpdateHUD()
+	end
 end
 
 ------------------------------------------------------------------------
@@ -454,7 +514,8 @@ local HELP = [[
 /padp bind AKTION TASTE – z. B. /padp bind segen SHIFT-PADDUP
    Aktionen: segen, zorn, aura, siegel, zuweisen
 /padp unbind AKTION | /padp binds
-/padp lock | unlock | scale ZAHL | reset]]
+/padp lock | unlock | scale ZAHL | reset
+/padp debug – letzten abgefangenen Fehler anzeigen]]
 
 SLASH_PADPOWER1 = "/padp"
 SLASH_PADPOWER2 = "/padpower"
@@ -517,6 +578,15 @@ SlashCmdList.PADPOWER = function(msg)
 			db.scale = s
 			hud:SetScale(s)
 		end
+	elseif cmd == "debug" then
+		local e = lastError or (db.lastError and db.lastError.err)
+		if e then
+			Print(string.format("%d Fehler in dieser Sitzung. Letzter%s:", errorCount,
+				(db.lastError and db.lastError.combat) and " (im Kampf)" or ""))
+			print(e)
+		else
+			Print("Keine Fehler aufgezeichnet.")
+		end
 	elseif cmd == "reset" then
 		if InCombatLockdown() then Print("Nicht im Kampf") return end
 		PadPowerDB = nil
@@ -547,15 +617,19 @@ ev:SetScript("OnEvent", function(_, event, unit)
 		for k, v in pairs(DEFAULTS) do
 			if db[k] == nil then db[k] = type(v) == "table" and {} or v end
 		end
-		if db.pos then
-			hud:ClearAllPoints()
-			hud:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
+		if not InCombatLockdown() then
+			if db.pos then
+				hud:ClearAllPoints()
+				hud:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
+			end
+			hud:SetScale(db.scale)
 		end
-		hud:SetScale(db.scale)
 		handle:SetShown(not db.locked)
 		ApplyStaticAttributes()
 		ApplyBindings()
-		C_Timer.NewTicker(1, UpdateHUD)
+		C_Timer.NewTicker(0.5, Tick)
+		-- Ablaufende Segen auch ohne Ereignis bemerken
+		C_Timer.NewTicker(5, MarkDirty)
 		Print("geladen – /padp für Hilfe")
 	elseif not db then
 		return
@@ -567,8 +641,13 @@ ev:SetScript("OnEvent", function(_, event, unit)
 		if pendingBinds then ApplyBindings() end
 	elseif event == "SPELLS_CHANGED" then
 		ApplyStaticAttributes()
-	elseif event == "UNIT_AURA" and unit ~= "player" and not (unit and (unit:find("^party") or unit:find("^raid"))) then
+	elseif event == "UNIT_AURA" then
+		-- Im Kampf interessieren nur deine eigenen Buffs (Zorn, Aura, Siegel)
+		if unit == "player" or (not InCombatLockdown() and type(unit) == "string"
+			and (unit:find("^party") or unit:find("^raid"))) then
+			MarkDirty()
+		end
 		return
 	end
-	UpdateHUD()
+	MarkDirty()
 end)
