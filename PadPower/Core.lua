@@ -44,6 +44,7 @@ local ACTIONS = {
 	siegel   = "PadPowerSealButton",
 	zuweisen = "PadPowerAssignButton",
 	alles    = "PadPowerAllButton",
+	menu     = "PadPowerMenuButton",
 }
 
 _G.BINDING_HEADER_PADPOWER = "PadPower"
@@ -53,6 +54,7 @@ _G["BINDING_NAME_CLICK PadPowerAuraButton:LeftButton"]   = "Aura wirken"
 _G["BINDING_NAME_CLICK PadPowerSealButton:LeftButton"]   = "Siegel wirken"
 _G["BINDING_NAME_CLICK PadPowerAssignButton:LeftButton"] = "Segen für Klasse des Ziels wechseln"
 _G["BINDING_NAME_CLICK PadPowerAllButton:LeftButton"]    = "Alles durchgehen (Zorn, Aura, Segen, Siegel)"
+_G["BINDING_NAME_CLICK PadPowerMenuButton:LeftButton"]   = "Einstellungsmenü öffnen/schließen"
 
 local db
 local DEFAULTS = {
@@ -549,6 +551,366 @@ end
 assignBtn:SetScript("OnClick", CycleAssignment)
 
 ------------------------------------------------------------------------
+-- D-Pad-Menü: Einstellungen komplett per Controller
+-- Steuerkreuz bewegt, A wählt, B schließt, LB/RB wechselt die Seite.
+-- Solange das Menü offen ist, gehören diese Tasten nur dem Menü
+-- (Override-Bindings). Nur außerhalb des Kampfes.
+------------------------------------------------------------------------
+
+local CLASS_ORDER = { "WARRIOR", "ROGUE", "HUNTER", "MAGE", "WARLOCK", "PRIEST", "DRUID", "SHAMAN", "PALADIN" }
+local AURA_IDS = { 465, 7294, 19746, 20218, 19876, 19888, 19891 }
+local SEAL_IDS = { 21084, 20375, 21082, 20165, 20166, 20164 }
+
+-- Bekannte Zauber aus dem Zauberbuch, deren Name zum Muster passt
+-- (damit auch neue/umbenannte Forever-Auren und -Siegel auftauchen)
+local function KnownSpells(ids, patterns)
+	local out, seen = {}, {}
+	local function add(name)
+		if name and not seen[name] then seen[name] = true out[#out + 1] = name end
+	end
+	for _, id in ipairs(ids) do
+		local name = SpellName(id, nil)
+		if name and IsKnown(id, name) then add(name) end
+	end
+	pcall(function()
+		if not (C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines) then return end
+		local bank = Enum.SpellBookSpellBank.Player
+		for l = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+			local line = C_SpellBook.GetSpellBookSkillLineInfo(l)
+			if line then
+				for i = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
+					local info = C_SpellBook.GetSpellBookItemInfo(i, bank)
+					if info and info.name and not info.isPassive
+						and info.itemType == Enum.SpellBookItemType.Spell then
+						local lower = info.name:lower()
+						for _, p in ipairs(patterns) do
+							if lower:find(p, 1, true) then add(info.name) break end
+						end
+					end
+				end
+			end
+		end
+	end)
+	return out
+end
+
+-- Seiten bauen: jede Zeile hat Optionen; eine Option ist entweder ein
+-- Zauber (Symbol) oder ein Text (An/Aus)
+local function BlessingRow(label, isSelf, class)
+	local options = {}
+	for _, b in ipairs(BLESSINGS) do
+		if BlessKnown(b) and not (isSelf and b.key == "SALV") then
+			options[#options + 1] = {
+				spell = BlessName(b),
+				apply = function()
+					if isSelf then db.self = b.key else db.assign[class] = b.key end
+				end,
+				selected = function()
+					local cur
+					if isSelf then
+						cur = (db.self and BY_KEY[db.self] and BlessKnown(BY_KEY[db.self])) and BY_KEY[db.self] or FirstKnown(SELF_DEFAULT)
+					else
+						local a = db.assign[class] and BY_KEY[db.assign[class]]
+						cur = (a and BlessKnown(a)) and a or FirstKnown(CLASS_DEFAULT[class] or CASTER)
+					end
+					return cur == b
+				end,
+			}
+		end
+	end
+	return { label = label, options = options }
+end
+
+local function SpellChoiceRow(label, spells, getter, setter)
+	local options = {}
+	for _, name in ipairs(spells) do
+		options[#options + 1] = {
+			spell = name,
+			apply = function() setter(name) end,
+			selected = function() return getter() == name end,
+		}
+	end
+	return { label = label, options = options }
+end
+
+local function ToggleRow(label, field)
+	return { label = label, options = {
+		{ text = "An",  apply = function() db[field] = true end,  selected = function() return db[field] and true or false end },
+		{ text = "Aus", apply = function() db[field] = false end, selected = function() return not db[field] end },
+	} }
+end
+
+local PAGES = {
+	{
+		title = "Segen",
+		build = function()
+			local rows = {}
+			for _, class in ipairs(CLASS_ORDER) do
+				rows[#rows + 1] = BlessingRow(CLASS_DE[class], false, class)
+			end
+			rows[#rows + 1] = BlessingRow("Du selbst", true)
+			return rows
+		end,
+	},
+	{
+		title = "Tank",
+		build = function()
+			return {
+				SpellChoiceRow("Aura", KnownSpells(AURA_IDS, { "aura" }), AuraName, function(n) db.aura = n end),
+				SpellChoiceRow("Siegel", KnownSpells(SEAL_IDS, { "siegel", "seal" }), SealName, function(n) db.seal = n end),
+				ToggleRow("Zorn-Warnung", "tank"),
+				ToggleRow("Siegel in Alles", "allSeal"),
+			}
+		end,
+	},
+}
+
+local CELL, GAP, LABELW, PADDING = 34, 4, 96, 12
+
+local menu = CreateFrame("Frame", "PadPowerMenu", UIParent, "BackdropTemplate")
+menu:SetFrameStrata("DIALOG")
+menu:SetPoint("CENTER")
+menu:SetBackdrop({
+	bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1,
+})
+menu:SetBackdropColor(0.05, 0.05, 0.08, 0.92)
+menu:SetBackdropBorderColor(0.96, 0.55, 0.73, 0.8)
+menu:EnableMouse(true)
+menu:Hide()
+tinsert(UISpecialFrames, "PadPowerMenu") -- Escape schließt
+
+menu.title = menu:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+menu.title:SetPoint("TOPLEFT", PADDING, -PADDING)
+menu.pages = menu:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+menu.pages:SetPoint("TOPRIGHT", -PADDING, -PADDING - 2)
+menu.info = menu:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+menu.info:SetPoint("BOTTOMLEFT", PADDING, PADDING + 18)
+menu.info:SetJustifyH("LEFT")
+menu.hint = menu:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+menu.hint:SetPoint("BOTTOMLEFT", PADDING, PADDING)
+menu.hint:SetText("Steuerkreuz: bewegen   A: wählen   B: schließen   LB/RB: Seite")
+
+local state = { page = 1, row = 1, col = 1, rows = {} }
+local labels, cells = {}, {}
+
+local function GetLabel(i)
+	if not labels[i] then
+		local fs = menu:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		fs:SetWidth(LABELW - 8)
+		fs:SetJustifyH("RIGHT")
+		labels[i] = fs
+	end
+	return labels[i]
+end
+
+local Render -- vorwärts deklariert
+
+local function GetCell(i)
+	if not cells[i] then
+		local c = CreateFrame("Button", nil, menu)
+		c:SetSize(CELL, CELL)
+		c.bg = c:CreateTexture(nil, "BACKGROUND")
+		c.bg:SetAllPoints()
+		c.bg:SetColorTexture(1, 1, 1, 0.06)
+		c.icon = c:CreateTexture(nil, "ARTWORK")
+		c.icon:SetPoint("TOPLEFT", 2, -2)
+		c.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+		c.text = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		c.text:SetPoint("CENTER")
+		c.sel = c:CreateTexture(nil, "OVERLAY")
+		c.sel:SetPoint("TOPLEFT", -1, 1)
+		c.sel:SetPoint("BOTTOMRIGHT", 1, -1)
+		c.sel:SetColorTexture(0.96, 0.55, 0.73, 0.35)
+		c.cur = c:CreateTexture(nil, "OVERLAY", nil, 1)
+		c.cur:SetPoint("TOPLEFT", -3, 3)
+		c.cur:SetPoint("BOTTOMRIGHT", 3, -3)
+		c.cur:SetColorTexture(1, 0.82, 0, 0.5)
+		c:SetScript("OnClick", function(self)
+			state.row, state.col = self.r, self.c
+			local opt = state.rows[self.r] and state.rows[self.r].options[self.c]
+			if opt then opt.apply() end
+			Render(true)
+		end)
+		cells[i] = c
+	end
+	return cells[i]
+end
+
+local function ClampCursor()
+	local rows = state.rows
+	if #rows == 0 then state.row, state.col = 1, 1 return end
+	state.row = math.max(1, math.min(state.row, #rows))
+	local n = #rows[state.row].options
+	state.col = math.max(1, math.min(state.col, math.max(n, 1)))
+end
+
+-- Cursor beim Betreten einer Zeile auf die gewählte Option setzen
+local function CursorToSelected()
+	local row = state.rows[state.row]
+	if not row then return end
+	for i, opt in ipairs(row.options) do
+		if opt.selected() then state.col = i return end
+	end
+end
+
+function Render(changed)
+	if changed then
+		ApplyStaticAttributes()
+		MarkDirty()
+	end
+	local page = PAGES[state.page]
+	menu.title:SetText("PadPower – " .. page.title)
+	menu.pages:SetText(string.format("Seite %d/%d", state.page, #PAGES))
+	ClampCursor()
+
+	local maxCols = 2
+	for _, row in ipairs(state.rows) do maxCols = math.max(maxCols, #row.options) end
+
+	local top = -PADDING - 30
+	local used = 0
+	for _, l in ipairs(labels) do l:Hide() end
+	for _, c in ipairs(cells) do c:Hide() end
+
+	for r, row in ipairs(state.rows) do
+		local y = top - (r - 1) * (CELL + GAP)
+		local l = GetLabel(r)
+		l:ClearAllPoints()
+		l:SetPoint("TOPLEFT", menu, "TOPLEFT", PADDING, y - 10)
+		l:SetText(row.label)
+		l:SetTextColor(r == state.row and 1 or 0.8, r == state.row and 0.82 or 0.8, r == state.row and 0 or 0.8)
+		l:Show()
+		if #row.options == 0 then
+			used = used + 1
+			local c = GetCell(used)
+			c:ClearAllPoints()
+			c:SetPoint("TOPLEFT", menu, "TOPLEFT", PADDING + LABELW, y)
+			c:SetWidth(CELL * 3)
+			c.icon:Hide()
+			c.text:SetText("nichts gelernt")
+			c.sel:Hide()
+			c.cur:SetShown(r == state.row)
+			c.r, c.c = r, 1
+			c:Show()
+		end
+		for i, opt in ipairs(row.options) do
+			used = used + 1
+			local c = GetCell(used)
+			c:ClearAllPoints()
+			c:SetPoint("TOPLEFT", menu, "TOPLEFT", PADDING + LABELW + (i - 1) * (CELL + GAP), y)
+			c:SetWidth(CELL)
+			if opt.spell then
+				c.icon:SetTexture(SpellIcon(opt.spell) or 134400)
+				c.icon:Show()
+				c.text:SetText("")
+			else
+				c.icon:Hide()
+				c.text:SetText(opt.text)
+			end
+			c.sel:SetShown(opt.selected())
+			c.cur:SetShown(r == state.row and i == state.col)
+			c.r, c.c = r, i
+			c:Show()
+		end
+	end
+
+	local cur = state.rows[state.row]
+	local opt = cur and cur.options[state.col]
+	if opt then
+		local name = opt.spell or opt.text
+		menu.info:SetText(cur.label .. ": " .. name .. (opt.selected() and "  |cff33ff33(aktiv)|r" or ""))
+	else
+		menu.info:SetText(cur and (cur.label .. ": nichts gelernt") or "")
+	end
+
+	local width = PADDING * 2 + LABELW + maxCols * (CELL + GAP)
+	local height = PADDING * 2 + 30 + #state.rows * (CELL + GAP) + 44
+	menu:SetSize(math.max(width, 380), height)
+end
+
+local function LoadPage(p)
+	state.page = ((p - 1) % #PAGES) + 1
+	state.rows = PAGES[state.page].build()
+	state.row = 1
+	CursorToSelected()
+	Render()
+end
+
+-- Navigation über einen unsichtbaren Button; die Override-Bindings
+-- schicken die Richtung als "Maustaste" mit (Up/Down/…)
+local nav = CreateFrame("Button", "PadPowerMenuNav", UIParent)
+nav:RegisterForClicks("AnyDown")
+
+local NAV_KEYS = {
+	PADDUP = "Up", PADDDOWN = "Down", PADDLEFT = "Left", PADDRIGHT = "Right",
+	PAD1 = "Select", PAD2 = "Close", PADLSHOULDER = "PrevPage", PADRSHOULDER = "NextPage",
+	UP = "Up", DOWN = "Down", LEFT = "Left", RIGHT = "Right",
+	ENTER = "Select", SPACE = "Select", BACKSPACE = "Close", PAGEUP = "PrevPage", PAGEDOWN = "NextPage",
+}
+
+local function CloseMenu()
+	if not InCombatLockdown() then ClearOverrideBindings(nav) end
+	menu:Hide()
+end
+
+local function OpenMenu()
+	if InCombatLockdown() then
+		UIErrorsFrame:AddMessage("PadPower: Menü nur außerhalb des Kampfes", 1, 0.3, 0.3)
+		return
+	end
+	LoadPage(state.page)
+	ClearOverrideBindings(nav)
+	for key, action in pairs(NAV_KEYS) do
+		SetOverrideBindingClick(nav, true, key, "PadPowerMenuNav", action)
+	end
+	menu:Show()
+end
+
+local function ToggleMenu()
+	if menu:IsShown() then CloseMenu() else OpenMenu() end
+end
+
+menu:SetScript("OnHide", function()
+	if not InCombatLockdown() then ClearOverrideBindings(nav) end
+end)
+
+nav:SetScript("OnClick", function(_, action)
+	if not menu:IsShown() then return end
+	if action == "Up" or action == "Down" then
+		state.row = state.row + (action == "Up" and -1 or 1)
+		if state.row < 1 then state.row = #state.rows end
+		if state.row > #state.rows then state.row = 1 end
+		CursorToSelected()
+		Render()
+	elseif action == "Left" or action == "Right" then
+		local n = #(state.rows[state.row] and state.rows[state.row].options or {})
+		if n > 0 then
+			state.col = state.col + (action == "Left" and -1 or 1)
+			if state.col < 1 then state.col = n end
+			if state.col > n then state.col = 1 end
+		end
+		Render()
+	elseif action == "Select" then
+		local row = state.rows[state.row]
+		local opt = row and row.options[state.col]
+		if opt then
+			opt.apply()
+			PlaySound(SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or 856)
+		end
+		Render(true)
+	elseif action == "PrevPage" then
+		LoadPage(state.page - 1)
+	elseif action == "NextPage" then
+		LoadPage(state.page + 1)
+	elseif action == "Close" then
+		CloseMenu()
+	end
+end)
+
+local menuBtn = CreateFrame("Button", "PadPowerMenuButton", UIParent)
+menuBtn:RegisterForClicks(ClickMode())
+menuBtn:SetScript("OnClick", ToggleMenu)
+
+------------------------------------------------------------------------
 -- Slash-Befehle
 ------------------------------------------------------------------------
 
@@ -580,10 +942,11 @@ local HELP = [[
 /padp allseal on|off – Siegel am Ende der Alles-Taste
 /padp refresh SEK – ab welcher Restzeit neu gesegnet wird
 /padp bind AKTION TASTE – z. B. /padp bind segen SHIFT-PADDUP
-   Aktionen: alles, segen, zorn, aura, siegel, zuweisen
+   Aktionen: menu, alles, segen, zorn, aura, siegel, zuweisen
 /padp unbind AKTION | /padp binds
 /padp lock | unlock | scale ZAHL | reset
-/padp debug – letzten abgefangenen Fehler anzeigen]]
+/padp debug – letzten abgefangenen Fehler anzeigen
+/padp menu – Einstellungsmenü (Steuerkreuz, A, B, LB/RB)]]
 
 SLASH_PADPOWER1 = "/padp"
 SLASH_PADPOWER2 = "/padpower"
@@ -649,6 +1012,8 @@ SlashCmdList.PADPOWER = function(msg)
 			db.scale = s
 			hud:SetScale(s)
 		end
+	elseif cmd == "menu" or cmd == "menü" then
+		ToggleMenu()
 	elseif cmd == "debug" then
 		local e = lastError or (db.lastError and db.lastError.err)
 		if e then
@@ -705,6 +1070,7 @@ ev:SetScript("OnEvent", function(_, event, unit)
 	elseif not db then
 		return
 	elseif event == "PLAYER_REGEN_DISABLED" then
+		CloseMenu()
 		-- Im Kampf keine veralteten Ziele segnen
 		blessBtn:SetAttribute("type", nil)
 		-- Im Kampf kann sich die Taste nicht mehr umentscheiden: sie wirkt das Siegel

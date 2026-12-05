@@ -6,6 +6,10 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
 
 ## Funktionen
 
+- **Einstellungsmenü per Controller:** Taste „menu“ (oder `/padp menu`) öffnet eine Tabelle.
+  Steuerkreuz bewegt, A wählt, B schließt, LB/RB wechselt zwischen den Seiten
+  „Segen“ (Klassen × Segen, plus du selbst) und „Tank“ (Aura, Siegel, Zorn-Warnung).
+  Nur außerhalb des Kampfes; beim Pull schließt es sich automatisch.
 - **Alles-Taste:** jeder Druck erledigt das Nächste, was fehlt: Zorn → Aura → Segen
   (du zuerst, dann die Gruppe) → Siegel. Vor dem Pull einfach mehrmals drücken.
   Im Kampf wirkt sie nur noch das Siegel.
@@ -30,7 +34,7 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 
 - Spielmenü → Tastenbelegung → AddOns → PadPower, oder
 - per Chat: `/padp bind segen SHIFT-PADDUP`
-  (Aktionen: `alles`, `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
+  (Aktionen: `menu`, `alles`, `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
 
 ## Befehle
 
