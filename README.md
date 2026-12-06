@@ -8,7 +8,8 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
 
 - **Einstellungsmenü per Controller:** Taste „menu“ (oder `/padp menu`) öffnet eine Tabelle.
   Steuerkreuz bewegt, A wählt, B schließt, LB/RB wechselt zwischen den Seiten
-  „Segen“ (Klassen × Segen, plus du selbst) und „Tank“ (Aura, Siegel, Zorn-Warnung).
+  „Segen“ (Klassen × Segen, plus du selbst), „Gruppe“ (eigener Segen pro Mitspieler,
+  hat Vorrang vor der Klasse; „Kl.“ = wie Klasse) und „Tank“ (Aura, Siegel, Zorn-Warnung).
   Nur außerhalb des Kampfes; beim Pull schließt es sich automatisch.
 - **Alles-Taste:** jeder Druck erledigt das Nächste, was fehlt: Zorn → Aura → Segen
   (du zuerst, dann die Gruppe) → Siegel. Vor dem Pull einfach mehrmals drücken.

@@ -59,6 +59,7 @@ _G["BINDING_NAME_CLICK PadPowerMenuButton:LeftButton"]   = "Einstellungsmenü ö
 local db
 local DEFAULTS = {
 	assign = {},       -- [CLASS] = BLESSING_KEY
+	players = {},      -- ["Name-Realm"] = BLESSING_KEY (hat Vorrang vor der Klasse)
 	self = nil,        -- BLESSING_KEY für dich selbst
 	aura = nil,        -- Zaubername (nil = Andachtsaura)
 	seal = nil,        -- Zaubername (nil = Siegel der Rechtschaffenheit)
@@ -157,6 +158,20 @@ local function FirstKnown(list)
 end
 
 -- Welcher Segen gehört auf diese Einheit?
+-- Eindeutiger Schlüssel pro Mitspieler: "Name-Realm"
+local function PlayerKey(unit)
+	local name, realm = UnitFullName(unit)
+	if not name then return nil end
+	if not realm or realm == "" then realm = GetNormalizedRealmName() or "" end
+	return name .. "-" .. realm
+end
+
+local function ClassBlessing(class)
+	local b = db.assign[class] and BY_KEY[db.assign[class]]
+	if b and BlessKnown(b) then return b end
+	return FirstKnown(CLASS_DEFAULT[class] or CASTER)
+end
+
 local function BlessingFor(unit)
 	if UnitIsUnit(unit, "player") then
 		local b = db.self and BY_KEY[db.self]
@@ -165,9 +180,10 @@ local function BlessingFor(unit)
 	end
 	local _, class = UnitClass(unit)
 	if not class then return nil end
-	local b = db.assign[class] and BY_KEY[db.assign[class]]
-	if b and BlessKnown(b) then return b end
-	return FirstKnown(CLASS_DEFAULT[class] or CASTER)
+	local key = PlayerKey(unit)
+	local p = key and db.players[key] and BY_KEY[db.players[key]]
+	if p and BlessKnown(p) then return p end
+	return ClassBlessing(class)
 end
 
 local function GroupUnits()
@@ -804,6 +820,34 @@ local function ToggleRow(label, field)
 	} }
 end
 
+-- Zeile für einen Mitspieler: erste Option "Klasse" = keine eigene Zuweisung
+local function PlayerRow(unit)
+	local key = PlayerKey(unit)
+	local _, class = UnitClass(unit)
+	if not key or not class then return nil end
+	local name = UnitName(unit) or key
+	local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+	local label = color and color:WrapTextInColorCode(name) or name
+	local options = {
+		{
+			text = "Kl.",
+			info = "wie Klasse (" .. BlessName(ClassBlessing(class) or BLESSINGS[1]) .. ")",
+			apply = function() db.players[key] = nil end,
+			selected = function() return db.players[key] == nil end,
+		},
+	}
+	for _, b in ipairs(BLESSINGS) do
+		if BlessKnown(b) then
+			options[#options + 1] = {
+				spell = BlessName(b),
+				apply = function() db.players[key] = b.key end,
+				selected = function() return db.players[key] == b.key end,
+			}
+		end
+	end
+	return { label = label, plain = name, options = options }
+end
+
 local PAGES = {
 	{
 		title = "Segen",
@@ -813,6 +857,20 @@ local PAGES = {
 				rows[#rows + 1] = BlessingRow(CLASS_DE[class], false, class)
 			end
 			rows[#rows + 1] = BlessingRow("Du selbst", true)
+			return rows
+		end,
+	},
+	{
+		title = "Gruppe",
+		build = function()
+			local rows = {}
+			for _, unit in ipairs(GroupUnits()) do
+				if not UnitIsUnit(unit, "player") and UnitIsPlayer(unit) then
+					local row = PlayerRow(unit)
+					if row then rows[#rows + 1] = row end
+				end
+			end
+			if #rows == 0 then rows[1] = { label = "Gruppe", empty = "allein", options = {} } end
 			return rows
 		end,
 	},
@@ -950,7 +1008,7 @@ function Render(changed)
 			c:SetPoint("TOPLEFT", menu, "TOPLEFT", PADDING + LABELW, y)
 			c:SetWidth(CELL * 3)
 			c.icon:Hide()
-			c.text:SetText("nichts gelernt")
+			c.text:SetText(row.empty or "nichts gelernt")
 			c.sel:Hide()
 			c.cur:SetShown(r == state.row)
 			c.r, c.c = r, 1
@@ -980,10 +1038,10 @@ function Render(changed)
 	local cur = state.rows[state.row]
 	local opt = cur and cur.options[state.col]
 	if opt then
-		local name = opt.spell or opt.text
-		menu.info:SetText(cur.label .. ": " .. name .. (opt.selected() and "  |cff33ff33(aktiv)|r" or ""))
+		local name = opt.spell or opt.info or opt.text
+		menu.info:SetText((cur.plain or cur.label) .. ": " .. name .. (opt.selected() and "  |cff33ff33(aktiv)|r" or ""))
 	else
-		menu.info:SetText(cur and (cur.label .. ": nichts gelernt") or "")
+		menu.info:SetText(cur and (cur.empty and "Du bist in keiner Gruppe" or (cur.label .. ": nichts gelernt")) or "")
 	end
 
 	local width = PADDING * 2 + LABELW + maxCols * (CELL + GAP)
@@ -1085,6 +1143,9 @@ local function ShowStatus()
 		print(string.format("  %s: %s", de, key and BlessName(BY_KEY[key]) or "Standard"))
 	end
 	print("  Du selbst: " .. (db.self and BlessName(BY_KEY[db.self]) or "Standard"))
+	for player, key in pairs(db.players) do
+		print("  " .. player .. ": " .. BlessName(BY_KEY[key]))
+	end
 	print("  Aura: " .. AuraName() .. ", Siegel: " .. SealName())
 	print("  Tank-Warnung: " .. (db.tank and "an" or "aus") .. ", Erneuern ab " .. db.refresh .. " s")
 end
@@ -1256,6 +1317,9 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 			MarkDirty()
 		end
 		return
+	end
+	if event == "GROUP_ROSTER_UPDATE" and menu:IsShown() and PAGES[state.page].title == "Gruppe" then
+		LoadPage(state.page)
 	end
 	MarkDirty()
 end)
