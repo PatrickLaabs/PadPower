@@ -13,6 +13,8 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
 - **Alles-Taste:** jeder Druck erledigt das Nächste, was fehlt: Zorn → Aura → Segen
   (du zuerst, dann die Gruppe) → Siegel. Vor dem Pull einfach mehrmals drücken.
   Im Kampf wirkt sie nur noch das Siegel.
+  Ist alles erledigt, startet ein zweiter Druck innerhalb von 3 Sekunden das **Auffrischen**:
+  Zorn und alle Segen werden der Reihe nach neu gewirkt (kürzeste Restzeit zuerst).
 - **Segen-Taste:** segnet bei jedem Druck das nächste Gruppenmitglied, dem dein Segen fehlt
   oder bald ausläuft. Kein Anvisieren nötig. Nur außerhalb des Kampfes.
 - **Zorn / Aura / Siegel:** je eine Taste; fehlender Zorn bzw. fehlende Aura leuchtet rot.

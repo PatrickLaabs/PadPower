@@ -350,14 +350,95 @@ local function SetSpell(btn, spell, unit)
 	end
 end
 
+-- Auffrischen: Ist alles erledigt und du drückst innerhalb von 3 Sekunden
+-- nochmal, geht die Taste alles der Reihe nach erneut durch – auch Buffs,
+-- die noch laufen (kürzeste Restzeit zuerst). Jedes Ziel einmal pro Runde.
+local DOUBLE_PRESS, REFRESH_IDLE = 3, 20
+local refresh = { active = false, done = {}, last = 0, doneMsgAt = 0, pending = nil }
+
+local function Msg(text)
+	UIErrorsFrame:AddMessage("PadPower: " .. text, 0.96, 0.55, 0.73)
+end
+
+local function NextRefresh()
+	local fury = FuryName()
+	if db.tank and not refresh.done.fury and IsKnown(FURY_ID, fury) then
+		return fury, "player", "Zorn", "fury"
+	end
+	local bestUnit, bestSpell, bestRem, bestKey
+	for _, unit in ipairs(GroupUnits()) do
+		if Buffable(unit) then
+			local b = BlessingFor(unit)
+			local guid = UnitGUID(unit)
+			local key = b and guid and (guid .. ":" .. b.key)
+			if key and not refresh.done[key] then
+				local spell = BlessName(b)
+				local ok, rem = pcall(BlessingRemaining, unit, b)
+				rem = (ok and rem) or 0
+				if InRange(spell, unit) and (not bestRem or rem < bestRem) then
+					bestUnit, bestSpell, bestRem, bestKey = unit, spell, rem, key
+				end
+			end
+		end
+	end
+	if bestUnit then
+		return bestSpell, bestUnit, UnitName(bestUnit) or "Segen", bestKey
+	end
+end
+
+local function StopRefresh(text)
+	refresh.active, refresh.done, refresh.pending = false, {}, nil
+	if text then Msg(text) end
+end
+
 allBtn:SetScript("PreClick", function(self)
 	if InCombatLockdown() then return end -- im Kampf gilt die Belegung vom Kampfbeginn
+	local now = GetTime()
+	if refresh.active and now - refresh.last > REFRESH_IDLE then StopRefresh() end
+
+	-- Fehlt etwas, hat das immer Vorrang
 	local spell, unit = NextAction()
-	SetSpell(self, spell, unit)
-	if not spell then
-		UIErrorsFrame:AddMessage("PadPower: Alles erledigt", 0.96, 0.55, 0.73)
+	if spell then
+		refresh.pending = nil
+		SetSpell(self, spell, unit)
+		return
 	end
+
+	-- Doppeldruck nach "Alles erledigt" startet das Auffrischen
+	if not refresh.active and now - refresh.doneMsgAt <= DOUBLE_PRESS then
+		refresh.active, refresh.done = true, {}
+		Msg("Auffrischen gestartet")
+	end
+
+	if refresh.active then
+		refresh.last = now
+		local rSpell, rUnit, rLabel, rKey = NextRefresh()
+		if rSpell then
+			-- Erst bei erfolgreichem Zauber abhaken (sonst z. B. bei GCD erneut)
+			refresh.pending = { key = rKey, spell = rSpell }
+			SetSpell(self, rSpell, rUnit)
+			return
+		end
+		SetSpell(self, nil)
+		StopRefresh("Auffrischen fertig")
+		return
+	end
+
+	SetSpell(self, nil)
+	refresh.doneMsgAt = now
+	Msg("Alles erledigt – nochmal drücken zum Auffrischen")
 end)
+
+-- Erfolgreichen Zauber im Auffrischen-Modus abhaken
+local function OnSpellSucceeded(spellID)
+	local p = refresh.pending
+	if not (refresh.active and p and spellID) then return end
+	local ok, same = pcall(function() return SpellName(spellID, nil) == p.spell end)
+	if ok and same then
+		refresh.done[p.key] = true
+		refresh.pending = nil
+	end
+end
 
 local pendingStatic = false
 local function ApplyStaticAttributes()
@@ -470,9 +551,16 @@ local function UpdateHUDInner()
 	sealBtn.glow:Hide()
 
 	local nextSpell, _, nextLabel = NextAction()
-	allBtn.icon:SetTexture((nextSpell and SpellIcon(nextSpell)) or SpellIcon(fury) or 134400)
-	allBtn.icon:SetDesaturated(not nextSpell)
-	allBtn.label:SetText(nextLabel or "fertig")
+	if not nextSpell and refresh.active then
+		local rSpell = NextRefresh()
+		allBtn.icon:SetTexture((rSpell and SpellIcon(rSpell)) or SpellIcon(fury) or 134400)
+		allBtn.icon:SetDesaturated(not rSpell)
+		allBtn.label:SetText("Auffr.")
+	else
+		allBtn.icon:SetTexture((nextSpell and SpellIcon(nextSpell)) or SpellIcon(fury) or 134400)
+		allBtn.icon:SetDesaturated(not nextSpell)
+		allBtn.label:SetText(nextLabel or "fertig")
+	end
 
 	local unit, spell, missing = FindNext()
 	if unit then
@@ -1045,8 +1133,9 @@ ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
 ev:RegisterEvent("SPELLS_CHANGED")
 ev:RegisterEvent("UNIT_AURA")
+ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 
-ev:SetScript("OnEvent", function(_, event, unit)
+ev:SetScript("OnEvent", function(_, event, unit, ...)
 	if event == "PLAYER_LOGIN" then
 		PadPowerDB = PadPowerDB or {}
 		db = PadPowerDB
@@ -1080,6 +1169,10 @@ ev:SetScript("OnEvent", function(_, event, unit)
 		if pendingBinds then ApplyBindings() end
 	elseif event == "SPELLS_CHANGED" then
 		ApplyStaticAttributes()
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		OnSpellSucceeded(select(2, ...))
+		MarkDirty()
+		return
 	elseif event == "UNIT_AURA" then
 		-- Im Kampf interessieren nur deine eigenen Buffs (Zorn, Aura, Siegel)
 		if unit == "player" or (not InCombatLockdown() and type(unit) == "string"
