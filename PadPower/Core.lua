@@ -259,23 +259,92 @@ local function ClickMode()
 	return "AnyUp"
 end
 
+-- Zustände der Buttons, auf einen Blick unterscheidbar:
+--   need    = muss gewirkt werden: volle Farbe, dicker roter Rahmen, pulsiert, "!"
+--   range   = fehlt, aber außer Reichweite: gelber Rahmen
+--   refresh = Auffrischen-Runde läuft: blauer Rahmen
+--   ok      = aktiv: Symbol abgedunkelt, grüner Haken
+--   idle    = nichts zu tun / aus: stark abgedunkelt, grauer Rahmen
+local STATE_STYLE = {
+	need    = { border = { 1, 0.15, 0.1 },  size = 3, alpha = 1,    desat = false, pulse = true,  check = false },
+	range   = { border = { 1, 0.8, 0 },     size = 2, alpha = 0.85, desat = false, pulse = false, check = false },
+	refresh = { border = { 0.2, 0.6, 1 },   size = 2, alpha = 1,    desat = false, pulse = false, check = false },
+	ok      = { border = { 0.2, 0.85, 0.3 },size = 1, alpha = 0.45, desat = true,  pulse = false, check = true },
+	idle    = { border = { 0.4, 0.4, 0.4 }, size = 1, alpha = 0.3,  desat = true,  pulse = false, check = false },
+}
+
+local function SetState(btn, state, badge)
+	local st = STATE_STYLE[state]
+	if not st then return end
+	btn.state = state
+	local r, g, b = unpack(st.border)
+	for _, e in ipairs(btn.edges) do e:SetColorTexture(r, g, b, 1) end
+	btn.edges[1]:SetHeight(st.size)
+	btn.edges[2]:SetHeight(st.size)
+	btn.edges[3]:SetWidth(st.size)
+	btn.edges[4]:SetWidth(st.size)
+	btn.icon:SetAlpha(st.alpha)
+	btn.icon:SetDesaturated(st.desat)
+	btn.check:SetShown(st.check)
+	btn.badge:SetText(badge or (state == "need" and "!" or ""))
+	if st.pulse then
+		btn.flash:Show()
+		if not btn.pulse:IsPlaying() then btn.pulse:Play() end
+	else
+		btn.pulse:Stop()
+		btn.flash:Hide()
+	end
+end
+
 local function MakeButton(name, index, label)
 	local btn = CreateFrame("Button", name, hud, "SecureActionButtonTemplate")
 	btn:SetSize(44, 44)
 	btn:SetPoint("TOPLEFT", hud, "TOPLEFT", 4 + (index - 1) * 48, 0)
 	btn:RegisterForClicks(ClickMode())
 
+	btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+	btn.bg:SetAllPoints()
+	btn.bg:SetColorTexture(0, 0, 0, 0.75)
+
 	btn.icon = btn:CreateTexture(nil, "ARTWORK")
-	btn.icon:SetAllPoints()
+	btn.icon:SetPoint("TOPLEFT", 3, -3)
+	btn.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+	btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	btn.icon:SetTexture(134400) -- Fragezeichen
 
-	btn.glow = btn:CreateTexture(nil, "OVERLAY")
-	btn.glow:SetAllPoints()
-	btn.glow:SetColorTexture(1, 0.1, 0.1, 0.45)
-	btn.glow:Hide()
+	-- Rahmen aus vier Kanten (oben, unten, links, rechts)
+	btn.edges = {}
+	for i = 1, 4 do btn.edges[i] = btn:CreateTexture(nil, "OVERLAY") end
+	btn.edges[1]:SetPoint("TOPLEFT") btn.edges[1]:SetPoint("TOPRIGHT")
+	btn.edges[2]:SetPoint("BOTTOMLEFT") btn.edges[2]:SetPoint("BOTTOMRIGHT")
+	btn.edges[3]:SetPoint("TOPLEFT") btn.edges[3]:SetPoint("BOTTOMLEFT")
+	btn.edges[4]:SetPoint("TOPRIGHT") btn.edges[4]:SetPoint("BOTTOMRIGHT")
 
-	btn.count = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
-	btn.count:SetPoint("BOTTOMRIGHT", -2, 2)
+	-- Pulsierendes Aufleuchten für "muss gewirkt werden"
+	btn.flash = btn:CreateTexture(nil, "OVERLAY", nil, 1)
+	btn.flash:SetPoint("TOPLEFT", 3, -3)
+	btn.flash:SetPoint("BOTTOMRIGHT", -3, 3)
+	btn.flash:SetColorTexture(1, 0.35, 0.1, 0.5)
+	btn.flash:SetBlendMode("ADD")
+	btn.flash:Hide()
+	btn.pulse = btn.flash:CreateAnimationGroup()
+	btn.pulse:SetLooping("BOUNCE")
+	local a = btn.pulse:CreateAnimation("Alpha")
+	a:SetFromAlpha(0.1)
+	a:SetToAlpha(1)
+	a:SetDuration(0.6)
+
+	btn.check = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+	btn.check:SetSize(18, 18)
+	btn.check:SetPoint("BOTTOMRIGHT", -1, 1)
+	btn.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+	btn.check:Hide()
+
+	btn.badge = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
+	btn.badge:SetPoint("TOPRIGHT", -2, -2)
+	btn.badge:SetTextColor(1, 0.95, 0.3)
+
+	btn.count = btn.badge -- Abwärtskompatibel
 
 	btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	btn.label:SetPoint("TOP", btn, "BOTTOM", 0, -2)
@@ -283,6 +352,7 @@ local function MakeButton(name, index, label)
 	btn.label:SetText(label)
 
 	btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	SetState(btn, "idle")
 	return btn
 end
 
@@ -509,71 +579,77 @@ local function PlayerHas(spellName)
 	return rem ~= nil
 end
 
-local function SetGlow(btn, show)
-	if show == nil then return end
-	btn.glow:SetShown(show)
+local function BuffState(on, neededState)
+	if on == nil then return nil end -- Client verbirgt die Daten: Anzeige bleibt
+	return on and "ok" or neededState
 end
 
 -- Optik aktualisieren (nur Texturen/Text: auch im Kampf erlaubt)
 local function UpdateHUDInner()
 	if not db then return end
+	local combat = InCombatLockdown()
 
 	local fury = FuryName()
 	local aura = AuraName()
 	local seal = SealName()
 	furyBtn.icon:SetTexture(SpellIcon(fury) or 134400)
-	furyBtn.icon:SetDesaturated(not db.tank)
 	auraBtn.icon:SetTexture(SpellIcon(aura) or 134400)
 	sealBtn.icon:SetTexture(SpellIcon(seal) or 134400)
 
-	local furyOn = PlayerHas(fury)
 	if not db.tank then
-		furyBtn.glow:Hide()
-	elseif furyOn ~= nil then
-		SetGlow(furyBtn, not furyOn)
+		SetState(furyBtn, "idle")
+	else
+		local st = BuffState(PlayerHas(fury), "need")
+		if st then SetState(furyBtn, st) end
 	end
-	local auraOn = PlayerHas(aura)
-	if auraOn ~= nil then SetGlow(auraBtn, not auraOn) end
+	local ast = BuffState(PlayerHas(aura), "need")
+	if ast then SetState(auraBtn, ast) end
+	-- Siegel: nur im Kampf dringend
+	local sst = BuffState(PlayerHas(seal), combat and "need" or "idle")
+	if sst then SetState(sealBtn, sst) end
 
 	-- Im Kampf keine Gruppenprüfung: Segnen geht dort ohnehin nicht, und der
 	-- Client verbirgt Aura-/Reichweitendaten anderer Spieler.
-	if InCombatLockdown() then
-		blessBtn.icon:SetDesaturated(true)
-		blessBtn.count:SetText("")
+	if combat then
+		SetState(blessBtn, "idle")
 		blessBtn.label:SetText("Kampf")
-		local sealOn = PlayerHas(seal)
-		if sealOn ~= nil then SetGlow(sealBtn, not sealOn) end
 		allBtn.icon:SetTexture(SpellIcon(seal) or 134400)
-		allBtn.icon:SetDesaturated(not db.allSeal)
+		if db.allSeal and sst then SetState(allBtn, sst) else SetState(allBtn, "idle") end
 		allBtn.label:SetText("Kampf")
 		return
 	end
-	sealBtn.glow:Hide()
 
 	local nextSpell, _, nextLabel = NextAction()
-	if not nextSpell and refresh.active then
+	if nextSpell then
+		allBtn.icon:SetTexture(SpellIcon(nextSpell) or 134400)
+		SetState(allBtn, "need")
+		allBtn.label:SetText(nextLabel)
+	elseif refresh.active then
 		local rSpell = NextRefresh()
 		allBtn.icon:SetTexture((rSpell and SpellIcon(rSpell)) or SpellIcon(fury) or 134400)
-		allBtn.icon:SetDesaturated(not rSpell)
+		SetState(allBtn, rSpell and "refresh" or "ok")
 		allBtn.label:SetText("Auffr.")
 	else
-		allBtn.icon:SetTexture((nextSpell and SpellIcon(nextSpell)) or SpellIcon(fury) or 134400)
-		allBtn.icon:SetDesaturated(not nextSpell)
-		allBtn.label:SetText(nextLabel or "fertig")
+		allBtn.icon:SetTexture(SpellIcon(fury) or 134400)
+		SetState(allBtn, "ok")
+		allBtn.label:SetText("fertig")
 	end
 
 	local unit, spell, missing = FindNext()
 	if unit then
 		blessBtn.icon:SetTexture(SpellIcon(spell) or 134400)
-		blessBtn.icon:SetDesaturated(false)
-		blessBtn.count:SetText(missing)
+		SetState(blessBtn, "need", tostring(missing))
 		blessBtn.label:SetText(UnitName(unit) or "Segen")
 	else
 		local b = FirstKnown(SELF_DEFAULT)
 		blessBtn.icon:SetTexture((b and SpellIcon(BlessName(b))) or 134400)
-		blessBtn.icon:SetDesaturated(true)
-		blessBtn.count:SetText(missing > 0 and missing or "")
-		blessBtn.label:SetText(missing > 0 and "zu weit" or "Segen")
+		if missing > 0 then
+			SetState(blessBtn, "range", tostring(missing))
+			blessBtn.label:SetText("zu weit")
+		else
+			SetState(blessBtn, "ok")
+			blessBtn.label:SetText("Segen")
+		end
 	end
 end
 
