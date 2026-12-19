@@ -17,7 +17,10 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   Ist alles erledigt, startet ein zweiter Druck innerhalb von 3 Sekunden das **Auffrischen**:
   Zorn und alle Segen werden der Reihe nach neu gewirkt (kürzeste Restzeit zuerst).
 - **Segen-Taste:** segnet bei jedem Druck das nächste Gruppenmitglied, dem dein Segen fehlt
-  oder bald ausläuft. Kein Anvisieren nötig. Nur außerhalb des Kampfes.
+  oder bald ausläuft. Kein Anvisieren nötig. Im Kampf geht sie die Gruppe reihum durch
+  (jeder Druck = nächster Spieler mit seinem zugewiesenen Segen). Wem beim Pull ein Segen
+  fehlte, kommt zuerst dran, Tote werden übersprungen. Ob jemand den Segen schon hat, kann
+  das Addon im Kampf nicht sehen. Geänderte Zuweisungen gelten ab dem nächsten Kampf.
 - **Zorn / Aura / Siegel:** je eine Taste; fehlender Zorn bzw. fehlende Aura leuchtet rot.
 - **Zuweisen-Taste:** Spieler anvisieren, Taste drücken → Segen für dessen Klasse wechselt.
   Ohne Ziel gilt es für dich selbst.
