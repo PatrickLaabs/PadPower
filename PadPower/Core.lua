@@ -70,6 +70,7 @@ local DEFAULTS = {
 	binds = {},        -- [aktion] = Tastenname (Override-Bindings)
 	locked = false,
 	scale = 1,
+	overview = true,   -- Segen-Übersicht unter dem HUD anzeigen
 }
 
 ------------------------------------------------------------------------
@@ -956,6 +957,7 @@ local PAGES = {
 				SpellChoiceRow("Siegel", KnownSpells(SEAL_IDS, { "siegel", "seal" }), SealName, function(n) db.seal = n end),
 				ToggleRow("Zorn-Warnung", "tank"),
 				ToggleRow("Siegel in Alles", "allSeal"),
+				ToggleRow("Übersicht", "overview"),
 			}
 		end,
 	},
@@ -1244,6 +1246,7 @@ local HELP = [[
    Aktionen: menu, alles, segen, zorn, aura, siegel, zuweisen
 /padp unbind AKTION | /padp binds
 /padp lock | unlock | scale ZAHL | reset
+/padp liste – Segen-Übersicht ein/aus
 /padp debug – letzten abgefangenen Fehler anzeigen
 /padp menu – Einstellungsmenü (Steuerkreuz, A, B, LB/RB)]]
 
@@ -1311,6 +1314,9 @@ SlashCmdList.PADPOWER = function(msg)
 			db.scale = s
 			hud:SetScale(s)
 		end
+	elseif cmd == "liste" or cmd == "übersicht" then
+		db.overview = not db.overview
+		Print("Segen-Übersicht " .. (db.overview and "an" or "aus"))
 	elseif cmd == "menu" or cmd == "menü" then
 		ToggleMenu()
 	elseif cmd == "debug" then
@@ -1331,6 +1337,166 @@ SlashCmdList.PADPOWER = function(msg)
 		print(HELP)
 	end
 	UpdateHUD()
+end
+
+------------------------------------------------------------------------
+-- Segen-Übersicht: wer hat welchen Segen noch wie lange?
+-- Gruppe: eine Zeile pro Spieler. Schlachtzug: eine Zeile pro Klasse
+-- (Große Segen gelten ohnehin pro Klasse). Fehlende stehen oben.
+-- Im Kampf verbirgt der Client die Buff-Daten anderer Spieler. Dann bleibt
+-- der Stand vom Pull stehen und die Restzeiten zählen einfach weiter herunter.
+------------------------------------------------------------------------
+
+local OV_ROWH, OV_W, OV_MAXROWS = 16, 220, 12
+
+local overview = CreateFrame("Frame", "PadPowerOverview", hud, "BackdropTemplate")
+overview:SetWidth(OV_W)
+overview:SetPoint("TOP", hud, "BOTTOM", 0, -18)
+overview:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+overview:SetBackdropColor(0, 0, 0, 0.6)
+overview:SetBackdropBorderColor(0.96, 0.55, 0.73, 0.5)
+overview:Hide()
+
+overview.header = overview:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+overview.header:SetPoint("TOPLEFT", 6, -4)
+overview.header:SetPoint("TOPRIGHT", -6, -4)
+overview.header:SetJustifyH("LEFT")
+
+local ovRows = {}
+local function OvRow(i)
+	if not ovRows[i] then
+		local r = {}
+		local y = -4 - i * OV_ROWH
+		r.icon = overview:CreateTexture(nil, "ARTWORK")
+		r.icon:SetSize(OV_ROWH - 2, OV_ROWH - 2)
+		r.icon:SetPoint("TOPLEFT", 6, y)
+		r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		r.name = overview:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		r.name:SetPoint("LEFT", r.icon, "RIGHT", 4, 0)
+		r.name:SetWidth(OV_W - 90)
+		r.name:SetJustifyH("LEFT")
+		r.status = overview:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		r.status:SetPoint("TOPRIGHT", -6, y - 1)
+		r.status:SetJustifyH("RIGHT")
+		ovRows[i] = r
+	end
+	return ovRows[i]
+end
+
+-- Einträge: { label, class, spell, expires (GetTime-Zeitpunkt, math.huge = dauerhaft,
+-- nil = fehlt), state ("dead", "offline", "range"), have, total }
+local ovEntries, ovStamp = {}, nil
+
+local function OvStatus(e, now)
+	if e.state == "offline" then return "|cff888888offline|r", 0 end
+	if e.state == "dead" then return "|cff888888tot|r", 0 end
+	local rem = e.expires and (e.expires - now)
+	local text, rank
+	if not rem or rem <= 0 then
+		text, rank = "|cffff3333fehlt|r", 3
+	elseif rem == math.huge then
+		text, rank = "|cff33ff33an|r", 0
+	else
+		local t = rem >= 60 and string.format("%d:%02d", rem / 60, rem % 60) or string.format("%ds", rem)
+		if rem < db.refresh then text, rank = "|cffffcc00" .. t .. "|r", 2
+		else text, rank = "|cff33ff33" .. t .. "|r", 1 end
+	end
+	if e.total then text = string.format("%d/%d  %s", e.have, e.total, text) end
+	if e.state == "range" and rank >= 2 then text = text .. " |cffffcc00(weit)|r" end
+	return text, rank
+end
+
+local function ClassColor(class)
+	local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+	if c then return c.r, c.g, c.b end
+	return 1, 1, 1
+end
+
+-- Daten neu einlesen (nur außerhalb des Kampfes zuverlässig)
+local function ScanOverview()
+	local now = GetTime()
+	local list = {}
+	local byClass = IsInRaid() and {} or nil
+	for _, unit in ipairs(GroupUnits()) do
+		if UnitExists(unit) and UnitIsPlayer(unit) then
+			local b = BlessingFor(unit)
+			if b then
+				local _, class = UnitClass(unit)
+				local state
+				if not UnitIsConnected(unit) then state = "offline"
+				elseif UnitIsDeadOrGhost(unit) then state = "dead"
+				elseif not InRange(BlessName(b), unit) then state = "range" end
+				local rem
+				if not state or state == "range" then
+					local ok, r = pcall(BlessingRemaining, unit, b)
+					rem = ok and r or nil
+				end
+				local expires = rem and (rem == math.huge and math.huge or now + rem) or nil
+				if byClass and not UnitIsUnit(unit, "player") then
+					-- Schlachtzug: pro Klasse zusammenfassen, kürzeste Restzeit zählt
+					local c = byClass[class]
+					if not c then
+						c = { label = CLASS_DE[class] or class, class = class, spell = BlessName(b),
+							have = 0, total = 0, expires = math.huge }
+						byClass[class] = c
+						list[#list + 1] = c
+					end
+					if state ~= "offline" and state ~= "dead" then
+						c.total = c.total + 1
+						if expires then c.have = c.have + 1 end
+						if not expires or expires < (c.expires or math.huge) then c.expires = expires end
+						if state == "range" then c.state = "range" end
+					end
+				else
+					list[#list + 1] = { label = UnitIsUnit(unit, "player") and "Du" or (UnitName(unit) or "?"),
+						class = class, spell = BlessName(b), expires = expires, state = state }
+				end
+			end
+		end
+	end
+	ovEntries, ovStamp = list, now
+end
+
+local function RenderOverview()
+	if not db.overview or not IsInGroup() or #ovEntries == 0 then
+		overview:Hide()
+		return
+	end
+	local now = GetTime()
+	local rows, missing = {}, 0
+	for _, e in ipairs(ovEntries) do
+		local text, rank = OvStatus(e, now)
+		if rank >= 3 then missing = missing + 1 end
+		rows[#rows + 1] = { e = e, text = text, rank = rank }
+	end
+	table.sort(rows, function(a, b)
+		if a.rank ~= b.rank then return a.rank > b.rank end
+		return a.e.label < b.e.label
+	end)
+	local shown = math.min(#rows, OV_MAXROWS)
+	for i = 1, shown do
+		local r, e = OvRow(i), rows[i].e
+		r.icon:SetTexture(SpellIcon(e.spell) or 134400)
+		r.name:SetText(e.label)
+		r.name:SetTextColor(ClassColor(e.class))
+		r.status:SetText(rows[i].text)
+		r.icon:Show() r.name:Show() r.status:Show()
+	end
+	for i = shown + 1, #ovRows do
+		ovRows[i].icon:Hide() ovRows[i].name:Hide() ovRows[i].status:Hide()
+	end
+	local head = missing > 0 and string.format("|cffff3333%d fehlen|r", missing) or "|cff33ff33Alle gesegnet|r"
+	if InCombatLockdown() then head = head .. " |cff888888(Stand Pull)|r" end
+	if #rows > shown then head = head .. string.format(" |cff888888+%d|r", #rows - shown) end
+	overview.header:SetText("Segen: " .. head)
+	overview:SetHeight(8 + (shown + 1) * OV_ROWH)
+	overview:Show()
+end
+
+local function UpdateOverview()
+	if not db then return end
+	if not InCombatLockdown() then ScanOverview() end
+	RenderOverview()
 end
 
 ------------------------------------------------------------------------
@@ -1366,6 +1532,8 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		C_Timer.NewTicker(0.5, Tick)
 		-- Ablaufende Segen auch ohne Ereignis bemerken
 		C_Timer.NewTicker(5, MarkDirty)
+		-- Segen-Übersicht: Restzeiten jede Sekunde
+		C_Timer.NewTicker(1, function() pcall(UpdateOverview) end)
 		Print("geladen – /padp für Hilfe")
 	elseif not db then
 		return

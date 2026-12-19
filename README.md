@@ -22,6 +22,11 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   fehlte, kommt zuerst dran, Tote werden übersprungen. Ob jemand den Segen schon hat, kann
   das Addon im Kampf nicht sehen. Geänderte Zuweisungen gelten ab dem nächsten Kampf.
 - **Zorn / Aura / Siegel:** je eine Taste; fehlender Zorn bzw. fehlende Aura leuchtet rot.
+- **Segen-Übersicht** unter dem HUD: wer welchen Segen noch wie lange hat
+  (grün = ok, gelb = läuft bald aus, rot = fehlt, grau = tot/offline, „weit“ = außer
+  Reichweite). Fehlende stehen oben. Im Schlachtzug eine Zeile pro Klasse mit
+  „gesegnet/gesamt“ und der kürzesten Restzeit. Im Kampf gilt der Stand vom Pull,
+  die Restzeiten laufen weiter herunter. Ein/aus: `/padp liste` oder Menü „Tank“.
 - **Zuweisen-Taste:** Spieler anvisieren, Taste drücken → Segen für dessen Klasse wechselt.
   Ohne Ziel gilt es für dich selbst.
 - Buttons per Touchscreen bedienbar, Fenster am rosa Balken verschiebbar.
@@ -52,6 +57,7 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 | `/padp aura NAME` / `/padp seal NAME` | Zauber wie im Zauberbuch |
 | `/padp tank on\|off` | Warnung bei fehlendem Zorn |
 | `/padp refresh SEK` | ab welcher Restzeit neu gesegnet wird |
+| `/padp liste` | Segen-Übersicht ein/aus |
 | `/padp bind AKTION TASTE` / `unbind` / `binds` | Gamepad-Tasten verwalten |
 | `/padp lock` / `unlock` / `scale ZAHL` / `reset` | Fenster |
 
