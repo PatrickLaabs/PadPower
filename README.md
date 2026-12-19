@@ -26,7 +26,17 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   (grün = ok, gelb = läuft bald aus, rot = fehlt, grau = tot/offline, „weit“ = außer
   Reichweite). Fehlende stehen oben. Im Schlachtzug eine Zeile pro Klasse mit
   „gesegnet/gesamt“ und der kürzesten Restzeit. Im Kampf gilt der Stand vom Pull,
-  die Restzeiten laufen weiter herunter; was du im Kampf segnest, wird sofort nachgetragen. Ein/aus: `/padp liste` oder Menü „Tank“.
+  die Restzeiten laufen weiter herunter; was du im Kampf segnest, wird sofort nachgetragen.
+  Fällt ein Segen im Kampf weg (z. B. gebannt), erkennt PadPower das trotzdem: Es merkt sich
+  vor dem Kampf die Kennung jedes Segen-Buffs und fragt im Kampf ab, ob er noch da ist.
+  Solche Live-Angaben sind mit `*` markiert. Ein/aus: `/padp liste` oder Menü „Tank“.
+- **Spec-Erkennung:** Heilig, Schutz oder Vergeltung wird aus den Talenten erkannt
+  (oder fest gewählt: Menü „Tank“ → „Spec“, `/padp spec`). Zorn-Warnung und Zorn-Button
+  gibt es nur in Schutz; dein eigener Segen ohne Zuweisung richtet sich nach der Spec
+  (Schutz: Refugium, Heilig: Weisheit, Vergeltung: Macht).
+- **Keine Rettung auf Tanks:** steht eine Klasse auf Segen der Rettung, bekommen Tanks
+  (Gruppenrolle Tank oder Haupttank im Schlachtzug) automatisch einen anderen Segen.
+  Eine eigene Zuweisung pro Spieler gilt trotzdem.
 - **Minimal-Look:** runde (oder eckige) Symbole mit weichem Schatten, Status als kleiner
   Punkt (rot = fehlt und pulsiert, gelb = zu weit, blau = Kampf-Rotation, grün = aktiv).
 - **Menü-Seite „Layout“** (komplett per Gamepad): Größe, Abstand, Skalierung, Anordnung
@@ -65,6 +75,7 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 | `/padp tank on\|off` | Warnung bei fehlendem Zorn |
 | `/padp refresh SEK` | ab welcher Restzeit neu gesegnet wird |
 | `/padp liste` | Segen-Übersicht ein/aus |
+| `/padp spec auto\|holy\|prot\|ret` | Spec festlegen oder automatisch erkennen |
 | `/padp bind AKTION TASTE` / `unbind` / `binds` | Gamepad-Tasten verwalten |
 | `/padp lock` / `unlock` / `scale ZAHL` / `reset` | Fenster |
 

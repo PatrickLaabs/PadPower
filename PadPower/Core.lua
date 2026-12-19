@@ -37,6 +37,16 @@ local CLASS_DEFAULT = {
 	DRUID = CASTER, SHAMAN = CASTER, PALADIN = CASTER,
 }
 local SELF_DEFAULT = { "SANC", "KINGS", "MIGHT" }
+-- Eigener Segen ohne Zuweisung, je nach Spec
+local SELF_BY_SPEC = {
+	PROT = { "SANC", "KINGS", "MIGHT" },
+	HOLY = { "WISDOM", "KINGS" },
+	RET  = { "MIGHT", "KINGS" },
+}
+local SPEC_DE = { HOLY = "Heilig", PROT = "Schutz", RET = "Vergeltung" }
+-- Talentbäume in fester Reihenfolge; Dateinamen als zweite Erkennung
+local SPEC_TABS = { "HOLY", "PROT", "RET" }
+local SPEC_FILES = { PaladinHoly = "HOLY", PaladinProtection = "PROT", PaladinCombat = "RET" }
 
 local ACTIONS = {
 	segen    = "PadPowerBlessButton",
@@ -71,6 +81,7 @@ local DEFAULTS = {
 	locked = false,
 	scale = 1,
 	overview = true,   -- Segen-Übersicht unter dem HUD anzeigen
+	spec = "AUTO",     -- AUTO, HOLY, PROT oder RET
 	-- Layout (Menü-Seite "Layout")
 	size = 44,         -- Kantenlänge der Buttons
 	gap = 6,           -- Abstand zwischen den Buttons
@@ -164,6 +175,65 @@ local function BlessingRemaining(unit, b)
 	return a or g
 end
 
+------------------------------------------------------------------------
+-- Spec: Heilig, Schutz oder Vergeltung – von Hand oder aus den Talenten.
+-- Zorn-Warnung und Zorn-Button gibt es nur in Schutz; der eigene Segen
+-- ohne Zuweisung richtet sich nach der Spec.
+------------------------------------------------------------------------
+
+local detectedSpec -- zuletzt erkannte Spec (nil = unbekannt)
+
+local function TabPoints(tab)
+	-- Punkte über die einzelnen Talente zählen: das klappt in allen Client-
+	-- Versionen gleich, die Rückgabe von GetTalentTabInfo dagegen nicht.
+	local total = 0
+	local ok = pcall(function()
+		for i = 1, (GetNumTalents(tab) or 0) do
+			local rank = select(5, GetTalentInfo(tab, i))
+			if type(rank) == "number" then total = total + rank end
+		end
+	end)
+	return ok and total or 0
+end
+
+local function DetectSpec()
+	if not (GetNumTalentTabs and GetNumTalents and GetTalentInfo) then return nil end
+	local ok, n = pcall(GetNumTalentTabs)
+	if not ok or not n or n < 1 then return nil end
+	local best, bestPts = nil, 0
+	for tab = 1, math.min(n, 3) do
+		local spec = SPEC_TABS[tab]
+		-- Dateiname des Baums prüfen, falls die Reihenfolge abweicht
+		pcall(function()
+			for _, v in ipairs({ GetTalentTabInfo(tab) }) do
+				if type(v) == "string" and SPEC_FILES[v] then spec = SPEC_FILES[v] end
+			end
+		end)
+		local pts = TabPoints(tab)
+		if pts > bestPts then best, bestPts = spec, pts end
+	end
+	return best
+end
+
+local function CurrentSpec()
+	if db and db.spec and db.spec ~= "AUTO" then return db.spec end
+	return detectedSpec
+end
+
+-- Schutz-Funktionen an? Unbekannte Spec: wie bisher alles zeigen.
+local function IsTankSpec()
+	local spec = CurrentSpec()
+	return spec == nil or spec == "PROT"
+end
+
+local function TankOn()
+	return db.tank and IsTankSpec()
+end
+
+local function SelfDefault()
+	return SELF_BY_SPEC[CurrentSpec() or "PROT"] or SELF_DEFAULT
+end
+
 local function FirstKnown(list)
 	for _, key in ipairs(list) do
 		local b = BY_KEY[key]
@@ -186,18 +256,34 @@ local function ClassBlessing(class)
 	return FirstKnown(CLASS_DEFAULT[class] or CASTER)
 end
 
+-- Ist diese Einheit ein Tank? Gruppenrolle oder Haupttank im Schlachtzug.
+local function IsTank(unit)
+	local ok, res = pcall(function()
+		if UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit) == "TANK" then return true end
+		if GetPartyAssignment and GetPartyAssignment("MAINTANK", unit) then return true end
+		return false
+	end)
+	return ok and res or false
+end
+
 local function BlessingFor(unit)
 	if UnitIsUnit(unit, "player") then
 		local b = db.self and BY_KEY[db.self]
 		if b and BlessKnown(b) then return b end
-		return FirstKnown(SELF_DEFAULT)
+		return FirstKnown(SelfDefault())
 	end
 	local _, class = UnitClass(unit)
 	if not class then return nil end
 	local key = PlayerKey(unit)
 	local p = key and db.players[key] and BY_KEY[db.players[key]]
+	-- Eigene Zuweisung pro Spieler gilt immer, auch Rettung (bewusst gewählt)
 	if p and BlessKnown(p) then return p end
-	return ClassBlessing(class)
+	local b = ClassBlessing(class)
+	-- Tanks nie automatisch Rettung: die senkt ihren Threat
+	if b and b.key == "SALV" and IsTank(unit) then
+		return FirstKnown({ "KINGS", "MIGHT", "WISDOM", "LIGHT" })
+	end
+	return b
 end
 
 local function GroupUnits()
@@ -540,7 +626,7 @@ end
 
 local function NextAction()
 	local fury = FuryName()
-	if db.tank and IsKnown(FURY_ID, fury) and not PlayerHasSafe(fury) then
+	if TankOn() and IsKnown(FURY_ID, fury) and not PlayerHasSafe(fury) then
 		return fury, "player", "Zorn"
 	end
 	local aura = AuraName()
@@ -581,7 +667,7 @@ end
 
 local function NextRefresh()
 	local fury = FuryName()
-	if db.tank and not refresh.done.fury and IsKnown(FURY_ID, fury) then
+	if TankOn() and not refresh.done.fury and IsKnown(FURY_ID, fury) then
 		return fury, "player", "Zorn", "fury"
 	end
 	local bestUnit, bestSpell, bestRem, bestKey
@@ -748,7 +834,7 @@ local function UpdateHUDInner()
 	auraBtn.icon:SetTexture(SpellIcon(aura) or 134400)
 	sealBtn.icon:SetTexture(SpellIcon(seal) or 134400)
 
-	if not db.tank then
+	if not TankOn() then
 		SetState(furyBtn, "idle")
 	else
 		local st = BuffState(PlayerHas(fury), "need")
@@ -796,7 +882,7 @@ local function UpdateHUDInner()
 		SetState(blessBtn, "need", tostring(missing))
 		blessBtn.label:SetText(UnitName(unit) or "Segen")
 	else
-		local b = FirstKnown(SELF_DEFAULT)
+		local b = FirstKnown(SelfDefault())
 		blessBtn.icon:SetTexture((b and SpellIcon(BlessName(b))) or 134400)
 		if missing > 0 then
 			SetState(blessBtn, "range", tostring(missing))
@@ -928,7 +1014,7 @@ local function BlessingRow(label, isSelf, class)
 				selected = function()
 					local cur
 					if isSelf then
-						cur = (db.self and BY_KEY[db.self] and BlessKnown(BY_KEY[db.self])) and BY_KEY[db.self] or FirstKnown(SELF_DEFAULT)
+						cur = (db.self and BY_KEY[db.self] and BlessKnown(BY_KEY[db.self])) and BY_KEY[db.self] or FirstKnown(SelfDefault())
 					else
 						local a = db.assign[class] and BY_KEY[db.assign[class]]
 						cur = (a and BlessKnown(a)) and a or FirstKnown(CLASS_DEFAULT[class] or CASTER)
@@ -1034,6 +1120,7 @@ local PAGES = {
 			return {
 				SpellChoiceRow("Aura", KnownSpells(AURA_IDS, { "aura" }), AuraName, function(n) db.aura = n end),
 				SpellChoiceRow("Siegel", KnownSpells(SEAL_IDS, { "siegel", "seal" }), SealName, function(n) db.seal = n end),
+				ValueRow("Spec", "spec", { { "Auto", "AUTO" }, { "Heilig", "HOLY" }, { "Schutz", "PROT" }, { "Vergelt.", "RET" } }),
 				ToggleRow("Zorn-Warnung", "tank"),
 				ToggleRow("Siegel in Alles", "allSeal"),
 				ToggleRow("Übersicht", "overview"),
@@ -1333,6 +1420,8 @@ local function ShowStatus()
 		print("  " .. player .. ": " .. BlessName(BY_KEY[key]))
 	end
 	print("  Aura: " .. AuraName() .. ", Siegel: " .. SealName())
+	local spec = CurrentSpec()
+	print("  Spec: " .. (spec and SPEC_DE[spec] or "unbekannt") .. (db.spec == "AUTO" and " (automatisch)" or " (fest)"))
 	print("  Tank-Warnung: " .. (db.tank and "an" or "aus") .. ", Erneuern ab " .. db.refresh .. " s")
 end
 
@@ -1357,6 +1446,7 @@ local HELP = [[
 /padp unbind AKTION | /padp binds
 /padp lock | unlock | scale ZAHL | reset
 /padp liste – Segen-Übersicht ein/aus
+/padp spec auto|holy|prot|ret – Spec festlegen oder automatisch erkennen
 /padp debug – letzten abgefangenen Fehler anzeigen
 /padp menu – Einstellungsmenü (Steuerkreuz, A, B, LB/RB)]]
 
@@ -1423,6 +1513,19 @@ SlashCmdList.PADPOWER = function(msg)
 		if s and s >= 0.5 and s <= 3 and not InCombatLockdown() then
 			db.scale = s
 			ApplyLayout()
+		end
+	elseif cmd == "spec" then
+		local map = { auto = "AUTO", holy = "HOLY", heilig = "HOLY", prot = "PROT", schutz = "PROT",
+			ret = "RET", vergeltung = "RET" }
+		local v = map[rest:lower()]
+		if v then
+			db.spec = v
+			ApplyLayout()
+			MarkDirty()
+			local spec = CurrentSpec()
+			Print("Spec: " .. (spec and SPEC_DE[spec] or "unbekannt") .. (v == "AUTO" and " (automatisch)" or ""))
+		else
+			Print("Beispiel: /padp spec auto  (oder holy, prot, ret)")
 		end
 	elseif cmd == "liste" or cmd == "übersicht" then
 		db.overview = not db.overview
@@ -1502,12 +1605,18 @@ local function OvStatus(e, now)
 	if e.state == "dead" then return "|cff888888tot|r", 0 end
 	local rem = e.expires and (e.expires - now)
 	local text, rank
-	if not rem or rem <= 0 then
+	if e.live == true and (not rem or rem <= 0) then
+		-- Spiel meldet im Kampf: hat einen Segen von dir, Restzeit unbekannt
+		text, rank = "|cff33ff33da*|r", 1
+	elseif e.live == false then
+		text, rank = "|cffff3333fehlt*|r", 3
+	elseif not rem or rem <= 0 then
 		text, rank = "|cffff3333fehlt|r", 3
 	elseif rem == math.huge then
 		text, rank = "|cff33ff33an|r", 0
 	else
 		local t = rem >= 60 and string.format("%d:%02d", rem / 60, rem % 60) or string.format("%ds", rem)
+		if e.live then t = t .. "*" end
 		if rem < db.refresh then text, rank = "|cffffcc00" .. t .. "|r", 2
 		else text, rank = "|cff33ff33" .. t .. "|r", 1 end
 	end
@@ -1523,6 +1632,20 @@ local function ClassColor(class)
 end
 
 -- Daten neu einlesen (nur außerhalb des Kampfes zuverlässig)
+-- Kennung (auraInstanceID) deines Segens auf der Einheit, oder nil
+local function BlessingAuraId(unit, b)
+	if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return nil end
+	local n1, n2 = BlessName(b), GreaterName(b)
+	for i = 1, 40 do
+		local aura = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
+		if not aura then break end
+		local ok, id = pcall(function()
+			if aura.name == n1 or aura.name == n2 then return aura.auraInstanceID or false end
+		end)
+		if ok and id ~= nil then return id or nil end
+	end
+end
+
 local function ScanOverview()
 	local now = GetTime()
 	local list = {}
@@ -1552,19 +1675,22 @@ local function ScanOverview()
 					local c = byClass[class]
 					if not c then
 						c = { label = CLASS_DE[class] or class, class = class, spell = BlessName(b),
-							have = 0, total = 0, expires = math.huge }
+							have = 0, total = 0, expires = math.huge, units = {}, ids = {} }
 						byClass[class] = c
 						list[#list + 1] = c
 					end
 					if state ~= "offline" and state ~= "dead" then
 						c.total = c.total + 1
+						c.units[#c.units + 1] = unit
+						c.ids[unit] = expires and BlessingAuraId(unit, b) or nil
 						if expires then c.have = c.have + 1 end
 						if not expires or expires < (c.expires or math.huge) then c.expires = expires end
 						if state == "range" then c.state = "range" end
 					end
 				else
 					list[#list + 1] = { label = UnitIsUnit(unit, "player") and "Du" or (UnitName(unit) or "?"),
-						name = UnitName(unit), class = class, spell = BlessName(b), expires = expires, state = state }
+						name = UnitName(unit), unit = unit, class = class, spell = BlessName(b),
+						expires = expires, state = state, auraId = expires and BlessingAuraId(unit, b) or nil }
 				end
 			end
 		end
@@ -1601,16 +1727,50 @@ local function RenderOverview()
 		ovRows[i].icon:Hide() ovRows[i].name:Hide() ovRows[i].status:Hide()
 	end
 	local head = missing > 0 and string.format("|cffff3333%d fehlen|r", missing) or "|cff33ff33Alle gesegnet|r"
-	if InCombatLockdown() then head = head .. " |cff888888(Stand Pull)|r" end
+	if InCombatLockdown() then head = head .. " |cff888888(Kampf, * = live)|r" end
 	if #rows > shown then head = head .. string.format(" |cff888888+%d|r", #rows - shown) end
 	overview.header:SetText("Segen: " .. head)
 	overview:SetHeight(8 + (shown + 1) * OV_ROWH)
 	overview:Show()
 end
 
+-- Im Kampf: Ist genau der Segen-Buff vom Pull noch da? Das Spiel verbirgt
+-- Name und Restzeit, beantwortet aber, ob eine bekannte Buff-Kennung auf
+-- der Einheit noch existiert. nil = weiß das Spiel gerade nicht.
+local function AuraStillThere(unit, id)
+	if not (id and C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID) then return nil end
+	local ok, res = pcall(function()
+		return C_UnitAuras.GetAuraDataByAuraInstanceID(unit, id) ~= nil
+	end)
+	if ok then return res end
+end
+
+local function CombatRefresh()
+	for _, e in ipairs(ovEntries) do
+		if e.unit then
+			if UnitIsDeadOrGhost(e.unit) then
+				e.state = "dead"
+			elseif not e.recast then
+				-- Fällt der Segen weg (z. B. gebannt), springt die Zeile auf rot
+				local p = AuraStillThere(e.unit, e.auraId)
+				if p == false then e.live, e.expires = false, nil
+				elseif p == true then e.live = true end
+			end
+		elseif e.units and not e.recast then
+			local have, known = 0, false
+			for _, u in ipairs(e.units) do
+				local p = AuraStillThere(u, e.ids[u])
+				if p ~= nil then known = true end
+				if p then have = have + 1 end
+			end
+			if known then e.have = have end
+		end
+	end
+end
+
 local function UpdateOverview()
 	if not db then return end
-	if not InCombatLockdown() then ScanOverview() end
+	if InCombatLockdown() then pcall(CombatRefresh) else ScanOverview() end
 	RenderOverview()
 end
 
@@ -1645,6 +1805,8 @@ local function OnBlessDone(spellID)
 		if (e.name and e.name == p.name) or (p.greater and e.class == class) then
 			e.expires = now + dur
 			e.state = nil
+			e.live = nil
+			e.recast = true
 			if e.total then e.have = e.total end
 		end
 	end
@@ -1655,13 +1817,24 @@ end
 -- Layout und Sichtbarkeit
 ------------------------------------------------------------------------
 
-local HUD_BUTTONS = { blessBtn, furyBtn, auraBtn, sealBtn, allBtn }
+local ALL_HUD_BUTTONS = { blessBtn, furyBtn, auraBtn, sealBtn, allBtn }
+local HUD_BUTTONS = ALL_HUD_BUTTONS
 local pendingLayout = false
 
 function ApplyLayout()
 	if not db then return end
 	if InCombatLockdown() then pendingLayout = true return end
 	pendingLayout = false
+	-- Zorn-Button nur in Schutz (Taste bleibt belegt, wirkt aber nichts Falsches)
+	HUD_BUTTONS = {}
+	for _, btn in ipairs(ALL_HUD_BUTTONS) do
+		if btn ~= furyBtn or IsTankSpec() then
+			HUD_BUTTONS[#HUD_BUTTONS + 1] = btn
+			btn:Show()
+		else
+			btn:Hide()
+		end
+	end
 	local size, gap = db.size, db.gap
 	local labelH = db.labels and 14 or 0
 	local n = #HUD_BUTTONS
@@ -1720,6 +1893,8 @@ ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
 ev:RegisterEvent("SPELLS_CHANGED")
+pcall(ev.RegisterEvent, ev, "PLAYER_TALENT_UPDATE")
+pcall(ev.RegisterEvent, ev, "CHARACTER_POINTS_CHANGED")
 ev:RegisterEvent("UNIT_AURA")
 ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 ev:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
@@ -1739,6 +1914,7 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 			hud:SetScale(db.scale)
 		end
 		handle:SetShown(not db.locked)
+		detectedSpec = DetectSpec()
 		ApplyStaticAttributes()
 		ApplyBindings()
 		ApplyLayout()
@@ -1761,7 +1937,14 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		if pendingLayout then ApplyLayout() end
 		if pendingStatic then ApplyStaticAttributes() end
 		if pendingBinds then ApplyBindings() end
-	elseif event == "SPELLS_CHANGED" then
+	elseif event == "SPELLS_CHANGED" or event == "PLAYER_TALENT_UPDATE"
+		or event == "CHARACTER_POINTS_CHANGED" then
+		local spec = DetectSpec()
+		if spec ~= detectedSpec then
+			detectedSpec = spec
+			if db.spec == "AUTO" and spec then Print("Spec erkannt: " .. SPEC_DE[spec]) end
+			ApplyLayout()
+		end
 		ApplyStaticAttributes()
 	elseif event == "UNIT_SPELLCAST_SENT" then
 		local target, _, spellID = ...
