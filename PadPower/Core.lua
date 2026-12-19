@@ -71,6 +71,18 @@ local DEFAULTS = {
 	locked = false,
 	scale = 1,
 	overview = true,   -- Segen-Übersicht unter dem HUD anzeigen
+	-- Layout (Menü-Seite "Layout")
+	size = 44,         -- Kantenlänge der Buttons
+	gap = 6,           -- Abstand zwischen den Buttons
+	orient = "H",      -- H = Zeile, V = Spalte, G = Raster (3 breit)
+	ovPos = "BOTTOM",  -- Übersicht: BOTTOM, LEFT, RIGHT
+	round = true,      -- runde Symbole
+	labels = true,     -- Beschriftung unter den Buttons
+	alpha = 1,         -- Deckkraft
+	showMode = "ALWAYS", -- ALWAYS oder GROUP (allein ausblenden)
+	combatHide = false,-- im Kampf ausblenden
+	idleFade = false,  -- abdunkeln, wenn nichts zu tun ist
+	blessDur = {},     -- gelernte Segensdauer pro Zaubername (für die Übersicht im Kampf)
 }
 
 ------------------------------------------------------------------------
@@ -252,15 +264,16 @@ local hud = CreateFrame("Frame", "PadPowerHUD", UIParent)
 hud:SetSize(5 * 48 + 8, 64)
 hud:SetPoint("CENTER", UIParent, "CENTER", 0, -220)
 hud:SetMovable(true)
+local ApplyLayout, ApplyVisibility -- weiter unten definiert
 hud:SetClampedToScreen(true)
 
 local handle = CreateFrame("Frame", nil, hud)
 handle:SetPoint("BOTTOMLEFT", hud, "TOPLEFT", 0, 0)
 handle:SetPoint("BOTTOMRIGHT", hud, "TOPRIGHT", 0, 0)
-handle:SetHeight(12)
+handle:SetHeight(6)
 handle.tex = handle:CreateTexture(nil, "BACKGROUND")
 handle.tex:SetAllPoints()
-handle.tex:SetColorTexture(0.96, 0.55, 0.73, 0.4)
+handle.tex:SetColorTexture(0.96, 0.55, 0.73, 0.25)
 handle:EnableMouse(true)
 handle:RegisterForDrag("LeftButton")
 handle:SetScript("OnDragStart", function()
@@ -277,34 +290,35 @@ local function ClickMode()
 	return "AnyUp"
 end
 
--- Zustände der Buttons, auf einen Blick unterscheidbar:
---   need    = muss gewirkt werden: volle Farbe, dicker roter Rahmen, pulsiert, "!"
---   range   = fehlt, aber außer Reichweite: gelber Rahmen
---   refresh = Auffrischen-Runde läuft: blauer Rahmen
---   ok      = aktiv: Symbol abgedunkelt, grüner Haken
---   idle    = nichts zu tun / aus: stark abgedunkelt, grauer Rahmen
+-- Zustände der Buttons im Minimal-Stil: Symbol + kleiner Statuspunkt.
+--   need    = muss gewirkt werden: volle Farbe, roter Punkt, rotes Glühen pulsiert
+--   range   = fehlt, aber außer Reichweite: gelber Punkt
+--   refresh = Auffrischen-Runde / Kampf-Rotation: blauer Punkt
+--   ok      = aktiv: Symbol abgedunkelt, grüner Punkt
+--   idle    = nichts zu tun / aus: stark abgedunkelt, kein Punkt
 local STATE_STYLE = {
-	need    = { border = { 1, 0.15, 0.1 },  size = 3, alpha = 1,    desat = false, pulse = true,  check = false },
-	range   = { border = { 1, 0.8, 0 },     size = 2, alpha = 0.85, desat = false, pulse = false, check = false },
-	refresh = { border = { 0.2, 0.6, 1 },   size = 2, alpha = 1,    desat = false, pulse = false, check = false },
-	ok      = { border = { 0.2, 0.85, 0.3 },size = 1, alpha = 0.45, desat = true,  pulse = false, check = true },
-	idle    = { border = { 0.4, 0.4, 0.4 }, size = 1, alpha = 0.3,  desat = true,  pulse = false, check = false },
+	need    = { dot = { 1, 0.25, 0.2 },  alpha = 1,    desat = false, pulse = true },
+	range   = { dot = { 1, 0.8, 0.1 },   alpha = 0.85, desat = false },
+	refresh = { dot = { 0.3, 0.65, 1 },  alpha = 1,    desat = false },
+	ok      = { dot = { 0.3, 0.9, 0.45 },alpha = 0.5,  desat = true },
+	idle    = { dot = nil,               alpha = 0.3,  desat = true },
 }
 
 local function SetState(btn, state, badge)
 	local st = STATE_STYLE[state]
 	if not st then return end
 	btn.state = state
-	local r, g, b = unpack(st.border)
-	for _, e in ipairs(btn.edges) do e:SetColorTexture(r, g, b, 1) end
-	btn.edges[1]:SetHeight(st.size)
-	btn.edges[2]:SetHeight(st.size)
-	btn.edges[3]:SetWidth(st.size)
-	btn.edges[4]:SetWidth(st.size)
+	if st.dot then
+		btn.dot:SetVertexColor(st.dot[1], st.dot[2], st.dot[3], 1)
+		btn.dot:Show()
+		btn.dotRing:Show()
+	else
+		btn.dot:Hide()
+		btn.dotRing:Hide()
+	end
 	btn.icon:SetAlpha(st.alpha)
 	btn.icon:SetDesaturated(st.desat)
-	btn.check:SetShown(st.check)
-	btn.badge:SetText(badge or (state == "need" and "!" or ""))
+	btn.badge:SetText(badge or "")
 	if st.pulse then
 		btn.flash:Show()
 		if not btn.pulse:IsPlaying() then btn.pulse:Play() end
@@ -314,62 +328,112 @@ local function SetState(btn, state, badge)
 	end
 end
 
+local CIRCLE_MASK = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+
+-- Runde Maske (falls der Client Masken kann)
+local function MakeMask(btn, tex)
+	if not btn.CreateMaskTexture then return nil end
+	local ok, m = pcall(function()
+		local mask = btn:CreateMaskTexture()
+		mask:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(tex)
+		return mask
+	end)
+	return ok and m or nil
+end
+
+local function SetRound(btn, round)
+	if not btn.mask then return end
+	if round and not btn.masked then
+		pcall(btn.icon.AddMaskTexture, btn.icon, btn.mask)
+		pcall(btn.shadow.AddMaskTexture, btn.shadow, btn.shadowMask)
+		pcall(btn.flash.AddMaskTexture, btn.flash, btn.flashMask)
+		btn.masked = true
+	elseif not round and btn.masked then
+		pcall(btn.icon.RemoveMaskTexture, btn.icon, btn.mask)
+		pcall(btn.shadow.RemoveMaskTexture, btn.shadow, btn.shadowMask)
+		pcall(btn.flash.RemoveMaskTexture, btn.flash, btn.flashMask)
+		btn.masked = false
+	end
+	btn.icon:SetTexCoord(round and 0 or 0.08, round and 1 or 0.92, round and 0 or 0.08, round and 1 or 0.92)
+end
+
 local function MakeButton(name, index, label)
 	local btn = CreateFrame("Button", name, hud, "SecureActionButtonTemplate")
 	btn:SetSize(44, 44)
 	btn:SetPoint("TOPLEFT", hud, "TOPLEFT", 4 + (index - 1) * 48, 0)
 	btn:RegisterForClicks(ClickMode())
 
-	btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-	btn.bg:SetAllPoints()
-	btn.bg:SetColorTexture(0, 0, 0, 0.75)
+	-- Weicher Schatten unter dem Symbol
+	btn.shadow = btn:CreateTexture(nil, "BACKGROUND")
+	btn.shadow:SetPoint("TOPLEFT", -2, 0)
+	btn.shadow:SetPoint("BOTTOMRIGHT", 2, -3)
+	btn.shadow:SetTexture(WHITE)
+	btn.shadow:SetVertexColor(0, 0, 0, 0.45)
 
-	btn.icon = btn:CreateTexture(nil, "ARTWORK")
-	btn.icon:SetPoint("TOPLEFT", 3, -3)
-	btn.icon:SetPoint("BOTTOMRIGHT", -3, 3)
-	btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-	btn.icon:SetTexture(134400) -- Fragezeichen
-
-	-- Rahmen aus vier Kanten (oben, unten, links, rechts)
-	btn.edges = {}
-	for i = 1, 4 do btn.edges[i] = btn:CreateTexture(nil, "OVERLAY") end
-	btn.edges[1]:SetPoint("TOPLEFT") btn.edges[1]:SetPoint("TOPRIGHT")
-	btn.edges[2]:SetPoint("BOTTOMLEFT") btn.edges[2]:SetPoint("BOTTOMRIGHT")
-	btn.edges[3]:SetPoint("TOPLEFT") btn.edges[3]:SetPoint("BOTTOMLEFT")
-	btn.edges[4]:SetPoint("TOPRIGHT") btn.edges[4]:SetPoint("BOTTOMRIGHT")
-
-	-- Pulsierendes Aufleuchten für "muss gewirkt werden"
-	btn.flash = btn:CreateTexture(nil, "OVERLAY", nil, 1)
-	btn.flash:SetPoint("TOPLEFT", 3, -3)
-	btn.flash:SetPoint("BOTTOMRIGHT", -3, 3)
-	btn.flash:SetColorTexture(1, 0.35, 0.1, 0.5)
+	-- Glühen für "muss gewirkt werden"
+	btn.flash = btn:CreateTexture(nil, "BACKGROUND", nil, 1)
+	btn.flash:SetPoint("TOPLEFT", -4, 4)
+	btn.flash:SetPoint("BOTTOMRIGHT", 4, -4)
+	btn.flash:SetTexture(WHITE)
+	btn.flash:SetVertexColor(1, 0.3, 0.15, 0.6)
 	btn.flash:SetBlendMode("ADD")
 	btn.flash:Hide()
 	btn.pulse = btn.flash:CreateAnimationGroup()
 	btn.pulse:SetLooping("BOUNCE")
 	local a = btn.pulse:CreateAnimation("Alpha")
 	a:SetFromAlpha(0.1)
-	a:SetToAlpha(1)
+	a:SetToAlpha(0.9)
 	a:SetDuration(0.6)
 
-	btn.check = btn:CreateTexture(nil, "OVERLAY", nil, 2)
-	btn.check:SetSize(18, 18)
-	btn.check:SetPoint("BOTTOMRIGHT", -1, 1)
-	btn.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
-	btn.check:Hide()
+	btn.icon = btn:CreateTexture(nil, "ARTWORK")
+	btn.icon:SetAllPoints()
+	btn.icon:SetTexture(134400) -- Fragezeichen
 
-	btn.badge = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
-	btn.badge:SetPoint("TOPRIGHT", -2, -2)
-	btn.badge:SetTextColor(1, 0.95, 0.3)
+	btn.mask = MakeMask(btn, btn.icon)
+	btn.shadowMask = MakeMask(btn, btn.shadow)
+	btn.flashMask = MakeMask(btn, btn.flash)
 
+	-- Statuspunkt unten rechts, mit dunklem Ring
+	btn.dotRing = btn:CreateTexture(nil, "OVERLAY", nil, 1)
+	btn.dotRing:SetSize(12, 12)
+	btn.dotRing:SetPoint("BOTTOMRIGHT", 1, -1)
+	btn.dotRing:SetTexture(WHITE)
+	btn.dotRing:SetVertexColor(0, 0, 0, 0.85)
+	btn.dot = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+	btn.dot:SetPoint("CENTER", btn.dotRing)
+	btn.dot:SetSize(8, 8)
+	btn.dot:SetTexture(WHITE)
+	if btn.CreateMaskTexture then
+		pcall(function()
+			for _, t in ipairs({ btn.dotRing, btn.dot }) do
+				local m = btn:CreateMaskTexture()
+				m:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+				m:SetAllPoints(t)
+				t:AddMaskTexture(m)
+			end
+		end)
+	end
+
+	btn.badge = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+	btn.badge:SetPoint("TOPRIGHT", 2, 2)
+	btn.badge:SetTextColor(1, 1, 1)
+	btn.badge:SetShadowOffset(1, -1)
 	btn.count = btn.badge -- Abwärtskompatibel
 
-	btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	btn.label:SetPoint("TOP", btn, "BOTTOM", 0, -2)
 	btn.label:SetWidth(60)
+	btn.label:SetAlpha(0.85)
 	btn.label:SetText(label)
 
-	btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	btn:SetHighlightTexture(WHITE, "ADD")
+	local hl = btn:GetHighlightTexture()
+	if hl then
+		hl:SetVertexColor(1, 1, 1, 0.12)
+		if btn.mask then pcall(hl.AddMaskTexture, hl, MakeMask(btn, hl)) end
+	end
 	SetState(btn, "idle")
 	return btn
 end
@@ -748,6 +812,7 @@ end
 local errorCount, lastError = 0, nil
 local function UpdateHUD()
 	local ok, err = pcall(UpdateHUDInner)
+	if ok and ApplyVisibility then ok, err = pcall(ApplyVisibility) end
 	if not ok then
 		errorCount = errorCount + 1
 		lastError = err
@@ -895,6 +960,20 @@ local function ToggleRow(label, field)
 	} }
 end
 
+-- Auswahlzeile für einen Einstellungswert: choices = { {Text, Wert}, ... }
+local function ValueRow(label, field, choices)
+	local options = {}
+	for _, ch in ipairs(choices) do
+		local text, value = ch[1], ch[2]
+		options[#options + 1] = {
+			text = text,
+			apply = function() db[field] = value end,
+			selected = function() return db[field] == value end,
+		}
+	end
+	return { label = label, options = options }
+end
+
 -- Zeile für einen Mitspieler: erste Option "Klasse" = keine eigene Zuweisung
 local function PlayerRow(unit)
 	local key = PlayerKey(unit)
@@ -958,6 +1037,24 @@ local PAGES = {
 				ToggleRow("Zorn-Warnung", "tank"),
 				ToggleRow("Siegel in Alles", "allSeal"),
 				ToggleRow("Übersicht", "overview"),
+			}
+		end,
+	},
+	{
+		title = "Layout",
+		build = function()
+			return {
+				ValueRow("Größe", "size", { { "S", 34 }, { "M", 44 }, { "L", 52 }, { "XL", 62 } }),
+				ValueRow("Abstand", "gap", { { "eng", 2 }, { "mittel", 6 }, { "weit", 12 } }),
+				ValueRow("Skalierung", "scale", { { "80%", 0.8 }, { "100%", 1 }, { "125%", 1.25 }, { "150%", 1.5 } }),
+				ValueRow("Anordnung", "orient", { { "Zeile", "H" }, { "Spalte", "V" }, { "Raster", "G" } }),
+				ValueRow("Übersicht", "ovPos", { { "unten", "BOTTOM" }, { "links", "LEFT" }, { "rechts", "RIGHT" } }),
+				ValueRow("Form", "round", { { "rund", true }, { "eckig", false } }),
+				ToggleRow("Beschriftung", "labels"),
+				ValueRow("Deckkraft", "alpha", { { "100%", 1 }, { "80%", 0.8 }, { "60%", 0.6 }, { "40%", 0.4 } }),
+				ValueRow("Sichtbar", "showMode", { { "immer", "ALWAYS" }, { "Gruppe", "GROUP" } }),
+				ValueRow("Im Kampf", "combatHide", { { "zeigen", false }, { "ausbl.", true } }),
+				ValueRow("Leerlauf", "idleFade", { { "normal", false }, { "dimmen", true } }),
 			}
 		end,
 	},
@@ -1054,6 +1151,7 @@ end
 function Render(changed)
 	if changed then
 		ApplyStaticAttributes()
+		ApplyLayout()
 		MarkDirty()
 	end
 	local page = PAGES[state.page]
@@ -1061,8 +1159,17 @@ function Render(changed)
 	menu.pages:SetText(string.format("Seite %d/%d", state.page, #PAGES))
 	ClampCursor()
 
-	local maxCols = 2
-	for _, row in ipairs(state.rows) do maxCols = math.max(maxCols, #row.options) end
+	-- Textzellen werden so breit wie ihr Text (mind. eine Symbolzelle)
+	local function CellWidth(opt)
+		if opt.spell or not opt.text then return CELL end
+		return math.max(CELL, 12 + 7 * #opt.text)
+	end
+	local maxW = 2 * (CELL + GAP)
+	for _, row in ipairs(state.rows) do
+		local w = 0
+		for _, opt in ipairs(row.options) do w = w + CellWidth(opt) + GAP end
+		maxW = math.max(maxW, w)
+	end
 
 	local top = -PADDING - 30
 	local used = 0
@@ -1090,12 +1197,15 @@ function Render(changed)
 			c.r, c.c = r, 1
 			c:Show()
 		end
+		local x = PADDING + LABELW
 		for i, opt in ipairs(row.options) do
 			used = used + 1
 			local c = GetCell(used)
+			local w = CellWidth(opt)
 			c:ClearAllPoints()
-			c:SetPoint("TOPLEFT", menu, "TOPLEFT", PADDING + LABELW + (i - 1) * (CELL + GAP), y)
-			c:SetWidth(CELL)
+			c:SetPoint("TOPLEFT", menu, "TOPLEFT", x, y)
+			c:SetWidth(w)
+			x = x + w + GAP
 			if opt.spell then
 				c.icon:SetTexture(SpellIcon(opt.spell) or 134400)
 				c.icon:Show()
@@ -1120,7 +1230,7 @@ function Render(changed)
 		menu.info:SetText(cur and (cur.empty and "Du bist in keiner Gruppe" or (cur.label .. ": nichts gelernt")) or "")
 	end
 
-	local width = PADDING * 2 + LABELW + maxCols * (CELL + GAP)
+	local width = PADDING * 2 + LABELW + maxW
 	local height = PADDING * 2 + 30 + #state.rows * (CELL + GAP) + 44
 	menu:SetSize(math.max(width, 380), height)
 end
@@ -1312,7 +1422,7 @@ SlashCmdList.PADPOWER = function(msg)
 		local s = tonumber(rest)
 		if s and s >= 0.5 and s <= 3 and not InCombatLockdown() then
 			db.scale = s
-			hud:SetScale(s)
+			ApplyLayout()
 		end
 	elseif cmd == "liste" or cmd == "übersicht" then
 		db.overview = not db.overview
@@ -1353,8 +1463,8 @@ local overview = CreateFrame("Frame", "PadPowerOverview", hud, "BackdropTemplate
 overview:SetWidth(OV_W)
 overview:SetPoint("TOP", hud, "BOTTOM", 0, -18)
 overview:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-overview:SetBackdropColor(0, 0, 0, 0.6)
-overview:SetBackdropBorderColor(0.96, 0.55, 0.73, 0.5)
+overview:SetBackdropColor(0.04, 0.04, 0.06, 0.55)
+overview:SetBackdropBorderColor(0, 0, 0, 0)
 overview:Hide()
 
 overview.header = overview:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1432,6 +1542,11 @@ local function ScanOverview()
 					rem = ok and r or nil
 				end
 				local expires = rem and (rem == math.huge and math.huge or now + rem) or nil
+				local okN, remN = pcall(BuffRemaining, unit, BlessName(b))
+				if okN and remN and remN ~= math.huge then
+					local name = BlessName(b)
+					if remN > (db.blessDur[name] or 0) then db.blessDur[name] = math.floor(remN + 0.5) end
+				end
 				if byClass and not UnitIsUnit(unit, "player") then
 					-- Schlachtzug: pro Klasse zusammenfassen, kürzeste Restzeit zählt
 					local c = byClass[class]
@@ -1449,7 +1564,7 @@ local function ScanOverview()
 					end
 				else
 					list[#list + 1] = { label = UnitIsUnit(unit, "player") and "Du" or (UnitName(unit) or "?"),
-						class = class, spell = BlessName(b), expires = expires, state = state }
+						name = UnitName(unit), class = class, spell = BlessName(b), expires = expires, state = state }
 				end
 			end
 		end
@@ -1499,6 +1614,102 @@ local function UpdateOverview()
 	RenderOverview()
 end
 
+-- Im Kampf gewirkte Segen sofort in der Übersicht nachtragen: Der Client
+-- verbirgt dort fremde Buffs, aber wen du gerade gesegnet hast, wissen wir.
+local sentBless -- { name, spell, t }
+local function OnBlessSent(targetName, spellID)
+	local spell = SpellName(spellID)
+	if not spell then return end
+	for _, b in ipairs(BLESSINGS) do
+		if spell == BlessName(b) or spell == GreaterName(b) then
+			sentBless = { name = targetName, spell = spell, greater = spell == GreaterName(b), t = GetTime() }
+			return
+		end
+	end
+	sentBless = nil
+end
+
+local function OnBlessDone(spellID)
+	local p = sentBless
+	sentBless = nil
+	if not p or GetTime() - p.t > 3 or SpellName(spellID) ~= p.spell then return end
+	if not InCombatLockdown() then return end -- außerhalb liest der Scan echte Daten
+	local dur = db.blessDur[p.spell] or (p.greater and 900 or 300)
+	local now = GetTime()
+	local class
+	for _, u in ipairs(GroupUnits()) do
+		local ok, same = pcall(function() return UnitName(u) == p.name end)
+		if ok and same then class = select(2, UnitClass(u)) break end
+	end
+	for _, e in ipairs(ovEntries) do
+		if (e.name and e.name == p.name) or (p.greater and e.class == class) then
+			e.expires = now + dur
+			e.state = nil
+			if e.total then e.have = e.total end
+		end
+	end
+	RenderOverview()
+end
+
+------------------------------------------------------------------------
+-- Layout und Sichtbarkeit
+------------------------------------------------------------------------
+
+local HUD_BUTTONS = { blessBtn, furyBtn, auraBtn, sealBtn, allBtn }
+local pendingLayout = false
+
+function ApplyLayout()
+	if not db then return end
+	if InCombatLockdown() then pendingLayout = true return end
+	pendingLayout = false
+	local size, gap = db.size, db.gap
+	local labelH = db.labels and 14 or 0
+	local n = #HUD_BUTTONS
+	local cols = db.orient == "V" and 1 or (db.orient == "G" and 3 or n)
+	local rows = math.ceil(n / cols)
+	local cellW, cellH = size + gap, size + labelH + gap
+	local dot = math.max(8, math.floor(size * 0.22))
+	for i, btn in ipairs(HUD_BUTTONS) do
+		local c, r = (i - 1) % cols, math.floor((i - 1) / cols)
+		btn:SetSize(size, size)
+		btn:ClearAllPoints()
+		btn:SetPoint("TOPLEFT", hud, "TOPLEFT", gap / 2 + c * cellW, -(gap / 2 + r * cellH))
+		btn.label:SetShown(db.labels)
+		btn.label:SetWidth(size + gap + 12)
+		btn.dot:SetSize(dot, dot)
+		btn.dotRing:SetSize(dot + 4, dot + 4)
+		SetRound(btn, db.round)
+	end
+	hud:SetSize(cols * cellW, rows * cellH)
+	hud:SetScale(db.scale)
+	overview:ClearAllPoints()
+	if db.ovPos == "LEFT" then
+		overview:SetPoint("TOPRIGHT", hud, "TOPLEFT", -8, 0)
+	elseif db.ovPos == "RIGHT" then
+		overview:SetPoint("TOPLEFT", hud, "TOPRIGHT", 8, 0)
+	else
+		overview:SetPoint("TOP", hud, "BOTTOM", 0, -4)
+	end
+end
+
+-- Nur Deckkraft: Ein- und Ausblenden sicherer Buttons ist im Kampf gesperrt,
+-- die Deckkraft nicht. Unsichtbare Buttons reagieren weiter auf ihre Tasten.
+function ApplyVisibility()
+	if not db then return end
+	local combat = InCombatLockdown()
+	local a = db.alpha
+	if db.showMode == "GROUP" and not IsInGroup() then a = 0 end
+	if db.combatHide and combat then a = 0 end
+	if a > 0 and db.idleFade and not combat then
+		local busy = false
+		for _, btn in ipairs(HUD_BUTTONS) do
+			if btn.state == "need" or btn.state == "range" then busy = true break end
+		end
+		if not busy then a = a * 0.35 end
+	end
+	hud:SetAlpha(a)
+end
+
 ------------------------------------------------------------------------
 -- Ereignisse
 ------------------------------------------------------------------------
@@ -1511,6 +1722,7 @@ ev:RegisterEvent("GROUP_ROSTER_UPDATE")
 ev:RegisterEvent("SPELLS_CHANGED")
 ev:RegisterEvent("UNIT_AURA")
 ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+ev:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
 
 ev:SetScript("OnEvent", function(_, event, unit, ...)
 	if event == "PLAYER_LOGIN" then
@@ -1529,6 +1741,7 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		handle:SetShown(not db.locked)
 		ApplyStaticAttributes()
 		ApplyBindings()
+		ApplyLayout()
 		C_Timer.NewTicker(0.5, Tick)
 		-- Ablaufende Segen auch ohne Ereignis bemerken
 		C_Timer.NewTicker(5, MarkDirty)
@@ -1545,11 +1758,17 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		-- Im Kampf kann sich die Taste nicht mehr umentscheiden: sie wirkt das Siegel
 		SetSpell(allBtn, db.allSeal and SealName() or nil, nil)
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		if pendingLayout then ApplyLayout() end
 		if pendingStatic then ApplyStaticAttributes() end
 		if pendingBinds then ApplyBindings() end
 	elseif event == "SPELLS_CHANGED" then
 		ApplyStaticAttributes()
+	elseif event == "UNIT_SPELLCAST_SENT" then
+		local target, _, spellID = ...
+		pcall(OnBlessSent, target, spellID)
+		return
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		pcall(OnBlessDone, select(2, ...))
 		OnSpellSucceeded(select(2, ...))
 		MarkDirty()
 		return

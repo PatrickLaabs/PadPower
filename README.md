@@ -26,7 +26,14 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   (grün = ok, gelb = läuft bald aus, rot = fehlt, grau = tot/offline, „weit“ = außer
   Reichweite). Fehlende stehen oben. Im Schlachtzug eine Zeile pro Klasse mit
   „gesegnet/gesamt“ und der kürzesten Restzeit. Im Kampf gilt der Stand vom Pull,
-  die Restzeiten laufen weiter herunter. Ein/aus: `/padp liste` oder Menü „Tank“.
+  die Restzeiten laufen weiter herunter; was du im Kampf segnest, wird sofort nachgetragen. Ein/aus: `/padp liste` oder Menü „Tank“.
+- **Minimal-Look:** runde (oder eckige) Symbole mit weichem Schatten, Status als kleiner
+  Punkt (rot = fehlt und pulsiert, gelb = zu weit, blau = Kampf-Rotation, grün = aktiv).
+- **Menü-Seite „Layout“** (komplett per Gamepad): Größe, Abstand, Skalierung, Anordnung
+  (Zeile, Spalte, Raster), Position der Übersicht (unten, links, rechts), Form,
+  Beschriftung, Deckkraft, Sichtbarkeit (immer / nur in Gruppe), im Kampf ausblenden
+  und Abdunkeln, wenn nichts zu tun ist. Ausgeblendete Buttons reagieren weiter auf
+  ihre Tasten. Layout-Änderungen im Kampf greifen nach dem Kampf.
 - **Zuweisen-Taste:** Spieler anvisieren, Taste drücken → Segen für dessen Klasse wechselt.
   Ohne Ziel gilt es für dich selbst.
 - Buttons per Touchscreen bedienbar, Fenster am rosa Balken verschiebbar.
