@@ -1,7 +1,8 @@
 -- PadPower: Segen, Aura, Siegel und Zorn der Gerechtigkeit per Gamepad (WoW Forever)
 -- Prinzip: Jede Aktion ist ein Button, der sich per CLICK-Binding auf eine
 -- Gamepad-Taste legen lässt. Der Segen-Button sucht vor jedem Druck (außerhalb
--- des Kampfes) das nächste Gruppenmitglied, dem dein Segen fehlt.
+-- des Kampfes) das nächste Gruppenmitglied, dem dein Segen fehlt. Im Kampf
+-- geht er eine beim Pull festgelegte Liste der Reihe nach durch.
 
 local ADDON = ...
 
@@ -396,6 +397,73 @@ blessBtn:SetScript("PreClick", function(self)
 	end
 end)
 
+------------------------------------------------------------------------
+-- Segnen im Kampf
+-- Im Kampf darf ein Addon die Attribute eines sicheren Buttons nicht mehr
+-- ändern. Deshalb wird beim Pull eine Liste (Einheit + Segen) auf dem Button
+-- hinterlegt. Ein sicherer Schnipsel – der läuft auch im Kampf – schaltet bei
+-- jedem Druck zur nächsten lebenden Einheit weiter. Wem beim Pull der Segen
+-- fehlte, steht vorne. Buff-Daten anderer kann der Schnipsel nicht lesen,
+-- also wird reihum gesegnet. Änderungen der Zuweisung gelten ab dem nächsten
+-- Kampf.
+------------------------------------------------------------------------
+
+local function BuildCombatList()
+	if InCombatLockdown() then return end
+	local list = {}
+	for _, unit in ipairs(GroupUnits()) do
+		if UnitExists(unit) and UnitIsPlayer(unit) then
+			local b = BlessingFor(unit)
+			if b then
+				local ok, rem = pcall(BlessingRemaining, unit, b)
+				local missing = ok and (rem or 0) < db.refresh
+				list[#list + 1] = { unit = unit, spell = BlessName(b), missing = missing, order = #list }
+			end
+		end
+	end
+	-- Fehlende zuerst, sonst Gruppenreihenfolge (du zuerst)
+	table.sort(list, function(a, b)
+		if a.missing ~= b.missing then return a.missing end
+		return a.order < b.order
+	end)
+	for i, e in ipairs(list) do
+		blessBtn:SetAttribute("pp-unit" .. i, e.unit)
+		blessBtn:SetAttribute("pp-spell" .. i, e.spell)
+	end
+	blessBtn:SetAttribute("pp-n", #list)
+	blessBtn:SetAttribute("pp-idx", 0)
+end
+
+local COMBAT_SNIPPET = [[
+	if not PlayerInCombat() then return end
+	local n = self:GetAttribute("pp-n") or 0
+	if n == 0 then return false end
+	local idx = self:GetAttribute("pp-idx") or 0
+	for i = 1, n do
+		idx = idx % n + 1
+		local u = self:GetAttribute("pp-unit" .. idx)
+		if u and UnitExists(u) and not (UnitIsDead and UnitIsDead(u)) then
+			self:SetAttribute("pp-idx", idx)
+			self:SetAttribute("type", "spell")
+			self:SetAttribute("unit", u)
+			self:SetAttribute("spell", self:GetAttribute("pp-spell" .. idx))
+			return
+		end
+	end
+	return false
+]]
+
+local secureHandler = CreateFrame("Frame", nil, nil, "SecureHandlerBaseTemplate")
+SecureHandlerWrapScript(blessBtn, "OnClick", secureHandler, COMBAT_SNIPPET)
+
+-- Anzeige: wen die Taste im Kampf zuletzt gesegnet hat
+local lastCombatBless
+blessBtn:HookScript("PostClick", function(self)
+	if not InCombatLockdown() then return end
+	local u = self:GetAttribute("unit")
+	lastCombatBless = u and UnitName(u) or nil
+end)
+
 -- Alles-Taste: Was ist als Nächstes dran? Liefert spell, unit, Beschriftung.
 -- Reihenfolge: Zorn → Aura → Segen (du zuerst, dann Gruppe) → Siegel.
 -- Unbekannte Buff-Daten (nil) zählen als "vorhanden", damit nichts doppelt gewirkt wird.
@@ -572,7 +640,10 @@ local function AddTooltip(btn, title, extra)
 end
 
 AddTooltip(blessBtn, "Nächsten fehlenden Segen verteilen", function()
-	if InCombatLockdown() then return "Im Kampf nicht verfügbar" end
+	if InCombatLockdown() then
+		return string.format("Im Kampf: segnet reihum (%d Spieler, wem beim Pull etwas fehlte zuerst)",
+			blessBtn:GetAttribute("pp-n") or 0)
+	end
 	local unit, spell, missing = FindNext()
 	if unit then return string.format("%s → %s (%d fehlen)", spell, UnitName(unit) or unit, missing) end
 	return "Alle gesegnet"
@@ -624,11 +695,14 @@ local function UpdateHUDInner()
 	local sst = BuffState(PlayerHas(seal), combat and "need" or "idle")
 	if sst then SetState(sealBtn, sst) end
 
-	-- Im Kampf keine Gruppenprüfung: Segnen geht dort ohnehin nicht, und der
-	-- Client verbirgt Aura-/Reichweitendaten anderer Spieler.
+	-- Im Kampf keine Gruppenprüfung (der Client verbirgt Aura-/Reichweiten-
+	-- daten anderer Spieler): die Segen-Taste geht ihre Liste reihum durch.
 	if combat then
-		SetState(blessBtn, "idle")
-		blessBtn.label:SetText("Kampf")
+		local n = blessBtn:GetAttribute("pp-n") or 0
+		blessBtn.icon:SetTexture(SpellIcon(blessBtn:GetAttribute("spell")
+			or blessBtn:GetAttribute("pp-spell1")) or 134400)
+		SetState(blessBtn, n > 0 and "refresh" or "idle", n > 0 and tostring(n) or nil)
+		blessBtn.label:SetText(lastCombatBless or "reihum")
 		allBtn.icon:SetTexture(SpellIcon(seal) or 134400)
 		if db.allSeal and sst then SetState(allBtn, sst) else SetState(allBtn, "idle") end
 		allBtn.label:SetText("Kampf")
@@ -1297,8 +1371,9 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		return
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		CloseMenu()
-		-- Im Kampf keine veralteten Ziele segnen
-		blessBtn:SetAttribute("type", nil)
+		-- Segen-Taste: Liste für den Kampf festlegen
+		lastCombatBless = nil
+		BuildCombatList()
 		-- Im Kampf kann sich die Taste nicht mehr umentscheiden: sie wirkt das Siegel
 		SetSpell(allBtn, db.allSeal and SealName() or nil, nil)
 	elseif event == "PLAYER_REGEN_ENABLED" then
