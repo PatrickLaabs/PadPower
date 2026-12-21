@@ -34,11 +34,22 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   (oder fest gewählt: Menü „Tank“ → „Spec“, `/padp spec`). Zorn-Warnung und Zorn-Button
   gibt es nur in Schutz; dein eigener Segen ohne Zuweisung richtet sich nach der Spec
   (Schutz: Refugium, Heilig: Weisheit, Vergeltung: Macht).
+- **Heilig (WoW Forever): Oath of Light und Light's Vigil** – zwei eigene Buttons, nur in
+  Heilig und sobald du das Talent hast:
+  - **Eid** zeigt, wer deinen Eid hat und wie lange noch (rot = niemand / läuft aus).
+    Die Taste wirkt ihn auf den Tank, deinen Fokus oder dein Ziel (Menü „Tank“ → „Eid-Ziel“,
+    oder fest per `/padp eid NAME`). Fehlt der Eid, kommt er auch in der Alles-Taste dran.
+  - **Wacht** zeigt „bereit“, die Abklingzeit, oder „→ Schock“, solange sie gelegt ist und auf
+    deinen Heiligen Schock wartet. Die Taste legt sie auf den Eid-Träger oder dein Ziel
+    (Menü „Tank“ → „Wacht-Ziel“).
 - **Keine Rettung auf Tanks:** steht eine Klasse auf Segen der Rettung, bekommen Tanks
   (Gruppenrolle Tank oder Haupttank im Schlachtzug) automatisch einen anderen Segen.
   Eine eigene Zuweisung pro Spieler gilt trotzdem.
 - **Minimal-Look:** runde (oder eckige) Symbole mit weichem Schatten, Status als kleiner
   Punkt (rot = fehlt und pulsiert, gelb = zu weit, blau = Kampf-Rotation, grün = aktiv).
+- **Verschieben per Touch:** Menü „Layout“ → „Verschieben“ oder `/padp move`. Dann liegt eine
+  große Fläche über dem HUD: Finger drauf und ziehen, kurz antippen beendet den Modus.
+  Alternativ feste Positionen (unten, Mitte, oben, links, rechts) im Menü oder per `/padp pos`.
 - **Menü-Seite „Layout“** (komplett per Gamepad): Größe, Abstand, Skalierung, Anordnung
   (Zeile, Spalte, Raster), Position der Übersicht (unten, links, rechts), Form,
   Beschriftung, Deckkraft, Sichtbarkeit (immer / nur in Gruppe), im Kampf ausblenden
@@ -46,7 +57,7 @@ Tastenbelegung auf Gamepad-Tasten legen kann – ohne Maus.
   ihre Tasten. Layout-Änderungen im Kampf greifen nach dem Kampf.
 - **Zuweisen-Taste:** Spieler anvisieren, Taste drücken → Segen für dessen Klasse wechselt.
   Ohne Ziel gilt es für dich selbst.
-- Buttons per Touchscreen bedienbar, Fenster am rosa Balken verschiebbar.
+- Buttons per Touchscreen bedienbar.
 
 ## Installation
 
@@ -62,7 +73,7 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 
 - Spielmenü → Tastenbelegung → AddOns → PadPower, oder
 - per Chat: `/padp bind segen SHIFT-PADDUP`
-  (Aktionen: `menu`, `alles`, `segen`, `zorn`, `aura`, `siegel`, `zuweisen`)
+  (Aktionen: `menu`, `alles`, `segen`, `zorn`, `aura`, `siegel`, `zuweisen`, `eid`, `wacht`)
 
 ## Befehle
 
@@ -77,7 +88,10 @@ sodass `Interface/AddOns/PadPower/PadPower.toc` existiert.
 | `/padp liste` | Segen-Übersicht ein/aus |
 | `/padp spec auto\|holy\|prot\|ret` | Spec festlegen oder automatisch erkennen |
 | `/padp bind AKTION TASTE` / `unbind` / `binds` | Gamepad-Tasten verwalten |
-| `/padp lock` / `unlock` / `scale ZAHL` / `reset` | Fenster |
+| `/padp move` / `lock` | HUD verschieben (ziehen, antippen = fertig) / beenden |
+| `/padp pos bottom\|center\|top\|left\|right` | feste Position |
+| `/padp eid NAME\|auto` | Oath of Light fest auf einen Spieler |
+| `/padp scale ZAHL` / `reset` | Fenster |
 
 ## Release erstellen
 

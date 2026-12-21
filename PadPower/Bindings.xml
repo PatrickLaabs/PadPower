@@ -6,4 +6,6 @@
 	<Binding name="CLICK PadPowerSealButton:LeftButton" category="ADDONS"></Binding>
 	<Binding name="CLICK PadPowerAssignButton:LeftButton" category="ADDONS"></Binding>
 	<Binding name="CLICK PadPowerMenuButton:LeftButton" category="ADDONS"></Binding>
+	<Binding name="CLICK PadPowerOathButton:LeftButton" category="ADDONS"></Binding>
+	<Binding name="CLICK PadPowerVigilButton:LeftButton" category="ADDONS"></Binding>
 </Bindings>
