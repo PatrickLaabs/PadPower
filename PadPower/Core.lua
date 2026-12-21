@@ -25,6 +25,10 @@ local BY_KEY = {}
 for _, b in ipairs(BLESSINGS) do BY_KEY[b.key] = b end
 
 local FURY_ID, FURY_EN = 25780, "Righteous Fury"
+-- Heilig auf WoW Forever (Zauber-IDs laut Guides; Namen als Rückfall)
+local OATH_ID, OATH_EN = 1328548, "Oath of Light"
+local VIGIL_ID, VIGIL_EN = 1310911, "Light's Vigil"
+local SHOCK_ID, SHOCK_EN = 20473, "Holy Shock"
 local AURA_ID, AURA_EN = 465, "Devotion Aura"
 local SEAL_ID, SEAL_EN = 21084, "Seal of Righteousness"
 
@@ -56,6 +60,8 @@ local ACTIONS = {
 	zuweisen = "PadPowerAssignButton",
 	alles    = "PadPowerAllButton",
 	menu     = "PadPowerMenuButton",
+	eid      = "PadPowerOathButton",
+	wacht    = "PadPowerVigilButton",
 }
 
 _G.BINDING_HEADER_PADPOWER = "PadPower"
@@ -66,6 +72,8 @@ _G["BINDING_NAME_CLICK PadPowerSealButton:LeftButton"]   = "Siegel wirken"
 _G["BINDING_NAME_CLICK PadPowerAssignButton:LeftButton"] = "Segen für Klasse des Ziels wechseln"
 _G["BINDING_NAME_CLICK PadPowerAllButton:LeftButton"]    = "Alles durchgehen (Zorn, Aura, Segen, Siegel)"
 _G["BINDING_NAME_CLICK PadPowerMenuButton:LeftButton"]   = "Einstellungsmenü öffnen/schließen"
+_G["BINDING_NAME_CLICK PadPowerOathButton:LeftButton"]   = "Oath of Light (Eid auf Tank/Fokus)"
+_G["BINDING_NAME_CLICK PadPowerVigilButton:LeftButton"]  = "Light's Vigil legen"
 
 local db
 local DEFAULTS = {
@@ -82,6 +90,9 @@ local DEFAULTS = {
 	scale = 1,
 	overview = true,   -- Segen-Übersicht unter dem HUD anzeigen
 	spec = "AUTO",     -- AUTO, HOLY, PROT oder RET
+	oathMode = "TANK", -- Eid-Ziel: TANK, FOCUS oder TARGET
+	oathTarget = nil,  -- fester Spielername für den Eid (/padp eid NAME)
+	vigilMode = "OATH",-- Wacht-Ziel: OATH (wer den Eid hat) oder TARGET
 	-- Layout (Menü-Seite "Layout")
 	size = 44,         -- Kantenlänge der Buttons
 	gap = 6,           -- Abstand zwischen den Buttons
@@ -133,6 +144,9 @@ local function GreaterName(b) return SpellName(b.gid, b.gen) end
 local function BlessKnown(b) return IsKnown(b.id, BlessName(b)) end
 
 local function FuryName() return SpellName(FURY_ID, FURY_EN) end
+local function OathName() return SpellName(OATH_ID, OATH_EN) end
+local function VigilName() return SpellName(VIGIL_ID, VIGIL_EN) end
+local function ShockName() return SpellName(SHOCK_ID, SHOCK_EN) end
 local function AuraName() return db.aura or SpellName(AURA_ID, AURA_EN) end
 local function SealName() return db.seal or SpellName(SEAL_ID, SEAL_EN) end
 
@@ -353,22 +367,81 @@ hud:SetMovable(true)
 local ApplyLayout, ApplyVisibility -- weiter unten definiert
 hud:SetClampedToScreen(true)
 
-local handle = CreateFrame("Frame", nil, hud)
-handle:SetPoint("BOTTOMLEFT", hud, "TOPLEFT", 0, 0)
-handle:SetPoint("BOTTOMRIGHT", hud, "TOPRIGHT", 0, 0)
-handle:SetHeight(6)
-handle.tex = handle:CreateTexture(nil, "BACKGROUND")
-handle.tex:SetAllPoints()
-handle.tex:SetColorTexture(0.96, 0.55, 0.73, 0.25)
-handle:EnableMouse(true)
-handle:RegisterForDrag("LeftButton")
-handle:SetScript("OnDragStart", function()
-	if not db.locked and not InCombatLockdown() then hud:StartMoving() end
-end)
-handle:SetScript("OnDragStop", function()
-	hud:StopMovingOrSizing()
+------------------------------------------------------------------------
+-- Verschieben, auch per Touchscreen: Im Verschiebe-Modus liegt eine große
+-- Fläche über dem ganzen HUD. Finger drauf und ziehen verschiebt sofort
+-- (ohne Zieh-Schwelle), kurz antippen ohne Ziehen beendet den Modus.
+-- Nur außerhalb des Kampfes: Rahmen mit sicheren Buttons sind im Kampf fix.
+------------------------------------------------------------------------
+
+local POS_PRESETS = {
+	BOTTOM = { "BOTTOM", "BOTTOM", 0, 170 },
+	CENTER = { "CENTER", "CENTER", 0, -120 },
+	TOP    = { "TOP", "TOP", 0, -110 },
+	LEFT   = { "LEFT", "LEFT", 40, 0 },
+	RIGHT  = { "RIGHT", "RIGHT", -40, 0 },
+}
+
+local mover = CreateFrame("Frame", nil, hud)
+mover:SetPoint("TOPLEFT", -10, 10)
+mover:SetPoint("BOTTOMRIGHT", 10, -10)
+mover:SetFrameStrata("DIALOG")
+mover:EnableMouse(true)
+mover.bg = mover:CreateTexture(nil, "BACKGROUND")
+mover.bg:SetAllPoints()
+mover.bg:SetColorTexture(0.96, 0.55, 0.73, 0.35)
+mover.text = mover:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+mover.text:SetPoint("CENTER")
+mover.text:SetText("Ziehen zum Verschieben\nAntippen = fertig")
+mover:Hide()
+
+local function SavePosition()
 	local p, _, rp, x, y = hud:GetPoint()
 	db.pos = { p, rp, x, y }
+end
+
+local function StopMoveMode()
+	if mover.moving then hud:StopMovingOrSizing() mover.moving = false SavePosition() end
+	mover:Hide()
+end
+
+local function StartMoveMode()
+	if InCombatLockdown() then
+		UIErrorsFrame:AddMessage("PadPower: Verschieben nur außerhalb des Kampfes", 1, 0.3, 0.3)
+		return
+	end
+	hud:SetAlpha(1) -- auch bei Ausblende-Einstellungen sichtbar machen
+	mover:Show()
+end
+
+local function SetPositionPreset(key)
+	local p = POS_PRESETS[key]
+	if not p or InCombatLockdown() then return end
+	hud:ClearAllPoints()
+	hud:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+	db.pos = { p[1], p[2], p[3], p[4] }
+	db.posPreset = key
+end
+
+mover:SetScript("OnMouseDown", function(self)
+	if InCombatLockdown() then return end
+	self.startX, self.startY = GetCursorPosition()
+	self.moving = true
+	hud:StartMoving()
+end)
+mover:SetScript("OnMouseUp", function(self)
+	if not self.moving then return end
+	hud:StopMovingOrSizing()
+	self.moving = false
+	local x, y = GetCursorPosition()
+	local dist = math.abs(x - (self.startX or x)) + math.abs(y - (self.startY or y))
+	if dist < 10 then
+		-- Nur angetippt: fertig
+		StopMoveMode()
+	else
+		SavePosition()
+		db.posPreset = nil
+	end
 end)
 
 local function ClickMode()
@@ -529,6 +602,8 @@ local furyBtn  = MakeButton("PadPowerFuryButton", 2, "Zorn")
 local auraBtn  = MakeButton("PadPowerAuraButton", 3, "Aura")
 local sealBtn  = MakeButton("PadPowerSealButton", 4, "Siegel")
 local allBtn   = MakeButton("PadPowerAllButton", 5, "Alles")
+local oathBtn  = MakeButton("PadPowerOathButton", 6, "Eid")
+local vigilBtn = MakeButton("PadPowerVigilButton", 7, "Wacht")
 
 -- Unsichtbarer, normaler Button für das Wechseln der Zuweisung
 local assignBtn = CreateFrame("Button", "PadPowerAssignButton", UIParent)
@@ -615,6 +690,140 @@ blessBtn:HookScript("PostClick", function(self)
 	lastCombatBless = u and UnitName(u) or nil
 end)
 
+------------------------------------------------------------------------
+-- Heilig (WoW Forever): Oath of Light und Light's Vigil
+-- Eid: genau ein Verbündeter (meist der Tank) bekommt mehr Heilung von dir.
+-- Der Button zeigt, wer den Eid hat und wie lange noch, und wirkt ihn auf
+-- den Tank, deinen Fokus oder dein Ziel. Wacht: wird gelegt, dein nächster
+-- Heiliger Schock auf das Ziel heilt dessen ganze Gruppe. Der Button zeigt
+-- Abklingzeit und ob die Wacht gelegt ist und auf den Schock wartet.
+------------------------------------------------------------------------
+
+local function HolyOn()
+	local spec = CurrentSpec()
+	return spec == nil or spec == "HOLY"
+end
+local function OathKnown() return IsKnown(OATH_ID, OathName()) end
+local function VigilKnown() return IsKnown(VIGIL_ID, VigilName()) end
+
+-- Eigener Buff auf einer Einheit: Restzeit (math.huge = dauerhaft) und Kennung
+local function OwnAura(unit, spellName)
+	for i = 1, 40 do
+		local aura = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
+		if not aura then return nil end
+		local ok, rem, id = pcall(function()
+			if aura.name ~= spellName then return nil end
+			if aura.sourceUnit and not UnitIsUnit(aura.sourceUnit, "player") then return nil end
+			local exp = aura.expirationTime
+			if not exp or exp == 0 then return math.huge, aura.auraInstanceID end
+			return exp - GetTime(), aura.auraInstanceID
+		end)
+		if ok and rem then return rem, id end
+	end
+end
+
+local oath = {}   -- name, unit, expires, auraId
+local vigil = {}  -- placedAt, target
+
+local function ClearOath() oath.name, oath.unit, oath.expires, oath.auraId = nil, nil, nil, nil end
+
+-- Außerhalb des Kampfes: echten Stand lesen
+local function ScanOath()
+	local name = OathName()
+	for _, u in ipairs(GroupUnits()) do
+		local ok, rem, id = pcall(OwnAura, u, name)
+		if ok and rem then
+			oath.name, oath.unit, oath.auraId = UnitName(u), u, id
+			oath.expires = rem == math.huge and math.huge or GetTime() + rem
+			if rem ~= math.huge and rem > (db.blessDur[name] or 0) then
+				db.blessDur[name] = math.floor(rem + 0.5)
+			end
+			return
+		end
+	end
+	-- Allein: auch auf dir selbst nachsehen
+	local ok, rem, id = pcall(OwnAura, "player", name)
+	if ok and rem then
+		oath.name, oath.unit, oath.auraId = UnitName("player"), "player", id
+		oath.expires = rem == math.huge and math.huge or GetTime() + rem
+		return
+	end
+	ClearOath()
+end
+
+-- Im Kampf: Ist der Eid-Buff vom Pull noch da? Sonst Restzeit schätzen.
+local function OathCombatCheck()
+	if oath.unit and oath.auraId and C_UnitAuras.GetAuraDataByAuraInstanceID then
+		local ok, there = pcall(function()
+			return C_UnitAuras.GetAuraDataByAuraInstanceID(oath.unit, oath.auraId) ~= nil
+		end)
+		if ok and there == false then ClearOath() return end
+	end
+	if oath.expires and oath.expires ~= math.huge and oath.expires < GetTime() then ClearOath() end
+end
+
+-- Wer soll den Eid bekommen? Fester Name > Modus (Tank, Fokus, Ziel).
+-- Liefert ein Einheiten-Token oder nil (= aktuelles Ziel).
+local function OathTargetUnit()
+	if db.oathTarget then
+		for _, u in ipairs(GroupUnits()) do
+			if UnitName(u) == db.oathTarget then return u end
+		end
+	end
+	if db.oathMode == "FOCUS" then return "focus" end
+	if db.oathMode == "TARGET" then return nil end
+	for _, u in ipairs(GroupUnits()) do
+		if not UnitIsUnit(u, "player") and IsTank(u) then return u end
+	end
+	return nil
+end
+
+local function VigilCooldown()
+	if not (C_Spell and C_Spell.GetSpellCooldown) then return nil end
+	local ok, rem = pcall(function()
+		local cd = C_Spell.GetSpellCooldown(VIGIL_ID) or C_Spell.GetSpellCooldown(VigilName())
+		if not cd or not cd.duration or cd.duration <= 1.5 then return 0 end
+		return math.max(0, cd.startTime + cd.duration - GetTime())
+	end)
+	return ok and rem or nil
+end
+
+-- Eigene Zauber mitverfolgen (auch im Kampf)
+local holySent
+local function OnHolySent(targetName, spellID)
+	local spell = SpellName(spellID)
+	if spell and (spell == OathName() or spell == VigilName() or spell == ShockName()) then
+		holySent = { name = targetName, spell = spell, t = GetTime() }
+	end
+end
+
+local function OnHolyDone(spellID)
+	local p = holySent
+	local spell = SpellName(spellID)
+	if not spell then return end
+	if spell == ShockName() then vigil.placedAt = nil end
+	if not p or p.spell ~= spell or GetTime() - p.t > 3 then return end
+	holySent = nil
+	if spell == OathName() then
+		local unit
+		for _, u in ipairs(GroupUnits()) do
+			if UnitName(u) == p.name then unit = u break end
+		end
+		oath.name, oath.unit, oath.auraId = p.name, unit, nil
+		oath.expires = GetTime() + (db.blessDur[spell] or 300)
+	elseif spell == VigilName() then
+		vigil.placedAt, vigil.target = GetTime(), p.name
+	end
+end
+
+local function HolyNext()
+	if not (HolyOn() and OathKnown() and IsInGroup()) then return end
+	pcall(ScanOath)
+	if oath.name then return end
+	local u = OathTargetUnit()
+	if u and UnitExists(u) then return OathName(), u, "Eid" end
+end
+
 -- Alles-Taste: Was ist als Nächstes dran? Liefert spell, unit, Beschriftung.
 -- Reihenfolge: Zorn → Aura → Segen (du zuerst, dann Gruppe) → Siegel.
 -- Unbekannte Buff-Daten (nil) zählen als "vorhanden", damit nichts doppelt gewirkt wird.
@@ -633,6 +842,8 @@ local function NextAction()
 	if IsKnown(nil, aura) and not PlayerHasSafe(aura) then
 		return aura, nil, "Aura"
 	end
+	local oSpell, oUnit, oLabel = HolyNext()
+	if oSpell then return oSpell, oUnit, oLabel end
 	local unit, spell = FindNext()
 	if unit then
 		return spell, unit, UnitName(unit) or "Segen"
@@ -745,6 +956,16 @@ local function OnSpellSucceeded(spellID)
 	end
 end
 
+local function ApplyHolyAttributes()
+	if InCombatLockdown() then return end
+	SetSpell(oathBtn, OathName(), OathTargetUnit())
+	local vUnit
+	if db.vigilMode == "OATH" then vUnit = oath.unit or OathTargetUnit() end
+	SetSpell(vigilBtn, VigilName(), vUnit)
+end
+oathBtn:SetScript("PreClick", function() pcall(ScanOath) ApplyHolyAttributes() end)
+vigilBtn:SetScript("PreClick", function() pcall(ScanOath) ApplyHolyAttributes() end)
+
 local pendingStatic = false
 local function ApplyStaticAttributes()
 	if InCombatLockdown() then pendingStatic = true return end
@@ -801,6 +1022,15 @@ AddTooltip(blessBtn, "Nächsten fehlenden Segen verteilen", function()
 end)
 AddTooltip(furyBtn, "Zorn der Gerechtigkeit", function() return FuryName() end)
 AddTooltip(auraBtn, "Aura", function() return AuraName() end)
+AddTooltip(oathBtn, "Oath of Light", function()
+	local target = db.oathTarget or ({ TANK = "Tank", FOCUS = "Fokus", TARGET = "Ziel" })[db.oathMode]
+	local cur = oath.name and ("Eid auf " .. oath.name) or "Niemand hat deinen Eid"
+	return cur .. "\nZiel der Taste: " .. (target or "?")
+end)
+AddTooltip(vigilBtn, "Light's Vigil", function()
+	if vigil.placedAt then return "Gelegt" .. (vigil.target and (" auf " .. vigil.target) or "") .. " – jetzt Heiliger Schock" end
+	return "Ziel: " .. (db.vigilMode == "OATH" and "wer den Eid hat" or "dein Ziel")
+end)
 AddTooltip(sealBtn, "Siegel", function() return SealName() end)
 AddTooltip(allBtn, "Alles durchgehen", function()
 	if InCombatLockdown() then return "Im Kampf: " .. (db.allSeal and SealName() or "nichts") end
@@ -845,6 +1075,44 @@ local function UpdateHUDInner()
 	-- Siegel: nur im Kampf dringend
 	local sst = BuffState(PlayerHas(seal), combat and "need" or "idle")
 	if sst then SetState(sealBtn, sst) end
+
+	-- Heilig: Eid und Wacht (nur Texturen/Text, auch im Kampf erlaubt)
+	if HolyOn() then
+		oathBtn.icon:SetTexture(SpellIcon(OathName()) or 134400)
+		if combat then OathCombatCheck() else pcall(ScanOath) end
+		if not OathKnown() then
+			SetState(oathBtn, "idle")
+			oathBtn.label:SetText("Eid")
+		elseif oath.name then
+			local rem = oath.expires and (oath.expires - GetTime())
+			local badge
+			if rem and rem ~= math.huge then
+				badge = rem >= 60 and (math.floor(rem / 60) .. "m") or (math.floor(rem) .. "s")
+			end
+			SetState(oathBtn, (rem and rem < db.refresh) and "need" or "ok", badge)
+			oathBtn.label:SetText(oath.name)
+		else
+			SetState(oathBtn, IsInGroup() and "need" or "idle")
+			oathBtn.label:SetText("Eid")
+		end
+
+		vigilBtn.icon:SetTexture(SpellIcon(VigilName()) or 134400)
+		if vigil.placedAt and GetTime() - vigil.placedAt > 60 then vigil.placedAt = nil end
+		local cd = VigilCooldown()
+		if not VigilKnown() then
+			SetState(vigilBtn, "idle")
+			vigilBtn.label:SetText("Wacht")
+		elseif vigil.placedAt then
+			SetState(vigilBtn, "ok")
+			vigilBtn.label:SetText("→ Schock")
+		elseif cd and cd > 0 then
+			SetState(vigilBtn, "idle", cd >= 60 and (math.floor(cd / 60) .. "m") or tostring(math.floor(cd)))
+			vigilBtn.label:SetText("Wacht")
+		else
+			SetState(vigilBtn, "refresh")
+			vigilBtn.label:SetText("bereit")
+		end
+	end
 
 	-- Im Kampf keine Gruppenprüfung (der Client verbirgt Aura-/Reichweiten-
 	-- daten anderer Spieler): die Segen-Taste geht ihre Liste reihum durch.
@@ -1060,6 +1328,20 @@ local function ValueRow(label, field, choices)
 	return { label = label, options = options }
 end
 
+-- Feste Bildschirmpositionen fürs HUD
+local function PositionRow()
+	local options = {}
+	for _, p in ipairs({ { "unten", "BOTTOM" }, { "Mitte", "CENTER" }, { "oben", "TOP" },
+		{ "links", "LEFT" }, { "rechts", "RIGHT" } }) do
+		options[#options + 1] = {
+			text = p[1],
+			apply = function() SetPositionPreset(p[2]) end,
+			selected = function() return db.posPreset == p[2] end,
+		}
+	end
+	return { label = "Position", options = options }
+end
+
 -- Zeile für einen Mitspieler: erste Option "Klasse" = keine eigene Zuweisung
 local function PlayerRow(unit)
 	local key = PlayerKey(unit)
@@ -1122,6 +1404,8 @@ local PAGES = {
 				SpellChoiceRow("Siegel", KnownSpells(SEAL_IDS, { "siegel", "seal" }), SealName, function(n) db.seal = n end),
 				ValueRow("Spec", "spec", { { "Auto", "AUTO" }, { "Heilig", "HOLY" }, { "Schutz", "PROT" }, { "Vergelt.", "RET" } }),
 				ToggleRow("Zorn-Warnung", "tank"),
+				ValueRow("Eid-Ziel", "oathMode", { { "Tank", "TANK" }, { "Fokus", "FOCUS" }, { "Ziel", "TARGET" } }),
+				ValueRow("Wacht-Ziel", "vigilMode", { { "Eid", "OATH" }, { "Ziel", "TARGET" } }),
 				ToggleRow("Siegel in Alles", "allSeal"),
 				ToggleRow("Übersicht", "overview"),
 			}
@@ -1131,6 +1415,19 @@ local PAGES = {
 		title = "Layout",
 		build = function()
 			return {
+				{
+					label = "Verschieben",
+					options = {
+						{
+							text = "jetzt",
+							apply = function()
+								C_Timer.After(0, function() PadPowerMenu:Hide() StartMoveMode() end)
+							end,
+							selected = function() return false end,
+						},
+					},
+				},
+				PositionRow(),
 				ValueRow("Größe", "size", { { "S", 34 }, { "M", 44 }, { "L", 52 }, { "XL", 62 } }),
 				ValueRow("Abstand", "gap", { { "eng", 2 }, { "mittel", 6 }, { "weit", 12 } }),
 				ValueRow("Skalierung", "scale", { { "80%", 0.8 }, { "100%", 1 }, { "125%", 1.25 }, { "150%", 1.5 } }),
@@ -1444,9 +1741,12 @@ local HELP = [[
 /padp bind AKTION TASTE – z. B. /padp bind segen SHIFT-PADDUP
    Aktionen: menu, alles, segen, zorn, aura, siegel, zuweisen
 /padp unbind AKTION | /padp binds
-/padp lock | unlock | scale ZAHL | reset
+/padp move – HUD verschieben (ziehen, antippen = fertig) | lock
+/padp pos bottom|center|top|left|right – feste Position
+/padp scale ZAHL | reset
 /padp liste – Segen-Übersicht ein/aus
 /padp spec auto|holy|prot|ret – Spec festlegen oder automatisch erkennen
+/padp eid NAME|auto – Oath of Light fest auf einen Spieler (auto = Menü-Einstellung)
 /padp debug – letzten abgefangenen Fehler anzeigen
 /padp menu – Einstellungsmenü (Steuerkreuz, A, B, LB/RB)]]
 
@@ -1504,16 +1804,37 @@ SlashCmdList.PADPOWER = function(msg)
 		for action in pairs(ACTIONS) do
 			print("  " .. action .. ": " .. (db.binds[action] or KeyText(ACTIONS[action]) or "keine"))
 		end
-	elseif cmd == "lock" or cmd == "unlock" then
-		db.locked = cmd == "lock"
-		handle:SetShown(not db.locked)
-		Print(db.locked and "Fixiert" or "Verschiebbar (am rosa Balken ziehen)")
+	elseif cmd == "lock" or cmd == "unlock" or cmd == "move" or cmd == "verschieben" then
+		if cmd == "lock" then
+			StopMoveMode()
+			Print("Fixiert")
+		else
+			StartMoveMode()
+			Print("Verschieben: HUD ziehen, antippen = fertig")
+		end
+	elseif cmd == "pos" then
+		local key = rest:upper()
+		if POS_PRESETS[key] then
+			SetPositionPreset(key)
+		else
+			Print("Beispiel: /padp pos bottom  (bottom, center, top, left, right)")
+		end
 	elseif cmd == "scale" then
 		local s = tonumber(rest)
 		if s and s >= 0.5 and s <= 3 and not InCombatLockdown() then
 			db.scale = s
 			ApplyLayout()
 		end
+	elseif cmd == "eid" then
+		if rest == "" or rest:lower() == "auto" then
+			db.oathTarget = nil
+			Print("Eid-Ziel: " .. ({ TANK = "Tank", FOCUS = "Fokus", TARGET = "Ziel" })[db.oathMode])
+		else
+			db.oathTarget = rest
+			Print("Eid-Ziel fest: " .. rest)
+		end
+		ApplyHolyAttributes()
+		MarkDirty()
 	elseif cmd == "spec" then
 		local map = { auto = "AUTO", holy = "HOLY", heilig = "HOLY", prot = "PROT", schutz = "PROT",
 			ret = "RET", vergeltung = "RET" }
@@ -1817,7 +2138,7 @@ end
 -- Layout und Sichtbarkeit
 ------------------------------------------------------------------------
 
-local ALL_HUD_BUTTONS = { blessBtn, furyBtn, auraBtn, sealBtn, allBtn }
+local ALL_HUD_BUTTONS = { blessBtn, furyBtn, auraBtn, sealBtn, allBtn, oathBtn, vigilBtn }
 local HUD_BUTTONS = ALL_HUD_BUTTONS
 local pendingLayout = false
 
@@ -1828,7 +2149,11 @@ function ApplyLayout()
 	-- Zorn-Button nur in Schutz (Taste bleibt belegt, wirkt aber nichts Falsches)
 	HUD_BUTTONS = {}
 	for _, btn in ipairs(ALL_HUD_BUTTONS) do
-		if btn ~= furyBtn or IsTankSpec() then
+		local show = true
+		if btn == furyBtn then show = IsTankSpec() end
+		if btn == oathBtn then show = HolyOn() and OathKnown() end
+		if btn == vigilBtn then show = HolyOn() and VigilKnown() end
+		if show then
 			HUD_BUTTONS[#HUD_BUTTONS + 1] = btn
 			btn:Show()
 		else
@@ -1913,21 +2238,27 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 			end
 			hud:SetScale(db.scale)
 		end
-		handle:SetShown(not db.locked)
 		detectedSpec = DetectSpec()
 		ApplyStaticAttributes()
+		ApplyHolyAttributes()
 		ApplyBindings()
 		ApplyLayout()
 		C_Timer.NewTicker(0.5, Tick)
 		-- Ablaufende Segen auch ohne Ereignis bemerken
 		C_Timer.NewTicker(5, MarkDirty)
 		-- Segen-Übersicht: Restzeiten jede Sekunde
-		C_Timer.NewTicker(1, function() pcall(UpdateOverview) end)
+		C_Timer.NewTicker(1, function()
+			pcall(UpdateOverview)
+			if HolyOn() then MarkDirty() end -- Eid-Restzeit und Wacht-Abklingzeit
+		end)
 		Print("geladen – /padp für Hilfe")
 	elseif not db then
 		return
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		CloseMenu()
+		StopMoveMode()
+		pcall(ScanOath)
+		ApplyHolyAttributes()
 		-- Segen-Taste: Liste für den Kampf festlegen
 		lastCombatBless = nil
 		BuildCombatList()
@@ -1943,15 +2274,17 @@ ev:SetScript("OnEvent", function(_, event, unit, ...)
 		if spec ~= detectedSpec then
 			detectedSpec = spec
 			if db.spec == "AUTO" and spec then Print("Spec erkannt: " .. SPEC_DE[spec]) end
-			ApplyLayout()
 		end
+		ApplyLayout() -- auch neu gelernte Talente (Eid, Wacht) ein-/ausblenden
 		ApplyStaticAttributes()
 	elseif event == "UNIT_SPELLCAST_SENT" then
 		local target, _, spellID = ...
 		pcall(OnBlessSent, target, spellID)
+		pcall(OnHolySent, target, spellID)
 		return
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		pcall(OnBlessDone, select(2, ...))
+		pcall(OnHolyDone, select(2, ...))
 		OnSpellSucceeded(select(2, ...))
 		MarkDirty()
 		return
